@@ -3726,11 +3726,8 @@ function renderPlayerState(state) {
     // (e.g. live mode pre-reveal, deferred-feedback review without per-Q correctness).
     revealEl.classList.toggle('student-answer-reveal--bad', verdict === false);
 
-    // Only update DOM if text actually changed
     const contentEl = revealEl.querySelector('.student-answer-reveal-content');
-    if (contentEl && contentEl.textContent !== correctText) {
-      contentEl.textContent = correctText;
-    }
+    if (contentEl) fillJoinRevealContent(contentEl, question, correctText, verdict);
   };
 
   const latestName = String(state?.name || '').trim();
@@ -6007,6 +6004,16 @@ function renderMatchPairsColumns(container, leftItems, rightOptions, datasetKey,
     markAnswerDirty();
   };
 
+  // Tapping the two ends of a link again cuts it: the touch-screen way to
+  // undo a pair (right-click still works with a mouse).
+  const unpair = (leftIdx) => {
+    rows[leftIdx].hidden.value = '';
+    selectedLeft = -1;
+    selectedRight = '';
+    refreshUi();
+    markAnswerDirty();
+  };
+
   const drawConnections = () => {
     lineLayer.innerHTML = '';
     const wrapRect = wrap.getBoundingClientRect();
@@ -6030,8 +6037,13 @@ function renderMatchPairsColumns(container, leftItems, rightOptions, datasetKey,
       const x2 = rightRect.left - wrapRect.left;
       const y2 = rightRect.top + (rightRect.height / 2) - wrapRect.top;
 
+      // Once marked, a link is green or red like its left item; before that
+      // each link gets its own colour so crossing lines stay apart.
       const colorList = ['#FF3B30', '#FF9500', '#FFCC00', '#4CD964', '#5AC8FA', '#007AFF', '#5856D6', '#FF2D55'];
-      const lineColor = colorList[idx % colorList.length];
+      const marked = row.container.classList;
+      const lineColor = marked.contains('correct-highlight') ? '#16a34a'
+        : marked.contains('incorrect-highlight') ? '#dc2626'
+          : colorList[idx % colorList.length];
 
       const line = document.createElementNS(svgNs, 'line');
       line.setAttribute('x1', String(Math.max(0, x1)));
@@ -6044,6 +6056,8 @@ function renderMatchPairsColumns(container, leftItems, rightOptions, datasetKey,
     });
   };
 
+  // "paired" (has a link) and "active" (picked, waiting for its partner) are
+  // separate looks, so a student can always see which item is picked.
   const refreshUi = () => {
     rows.forEach((row, idx) => {
       row.container.classList.toggle('active', idx === selectedLeft);
@@ -6054,13 +6068,14 @@ function renderMatchPairsColumns(container, leftItems, rightOptions, datasetKey,
     const used = new Set(rows.map((r) => String(r.hidden.value || '').trim()).filter(Boolean));
     rightCol.querySelectorAll('[data-match-right]').forEach((btn) => {
       const value = String(btn.dataset.matchRight || '');
-      const isUsed = used.has(value);
-      btn.classList.toggle('active', isUsed || value === selectedRight);
+      btn.classList.toggle('paired', used.has(value));
+      btn.classList.toggle('active', value === selectedRight);
       btn.disabled = false;
     });
 
     requestAnimationFrame(drawConnections);
   };
+  wrap.addEventListener('match-pairs-redraw', () => requestAnimationFrame(drawConnections));
 
   leftItems.forEach((left, i) => {
     const row = document.createElement('button');
@@ -6081,17 +6096,15 @@ function renderMatchPairsColumns(container, leftItems, rightOptions, datasetKey,
       hidden.value = String(initialValues[i]);
     }
 
+    // The whole button takes the tap, not just the text inside it.
     if (!live.player.assignment.reviewMode) {
-      item.addEventListener('click', () => {
-        if (selectedLeft === i) {
-          selectedLeft = -1;
-        } else {
-          selectedLeft = i;
-          if (selectedRight) {
-            assignPair(i, selectedRight);
-            return;
-          }
+      row.addEventListener('click', () => {
+        if (selectedRight) {
+          if (String(hidden.value || '') === selectedRight) unpair(i);
+          else assignPair(i, selectedRight);
+          return;
         }
+        selectedLeft = selectedLeft === i ? -1 : i;
         refreshUi();
       });
     } else {
@@ -6145,7 +6158,8 @@ function renderMatchPairsColumns(container, leftItems, rightOptions, datasetKey,
       btn.addEventListener('click', () => {
         const value = btn.dataset.matchRight || '';
         if (selectedLeft >= 0) {
-          assignPair(selectedLeft, value);
+          if (String(rows[selectedLeft].hidden.value || '') === value) unpair(selectedLeft);
+          else assignPair(selectedLeft, value);
           return;
         }
         selectedRight = selectedRight === value ? '' : value;
@@ -6599,9 +6613,9 @@ function highlightAnswerItems(isCorrect, state) {
     return;
   }
 
-  // Puzzle: color the assembled row based on the overall verdict (per-token data isn't available).
+  // Puzzle: each piece green or red by whether it sits in its right slot.
   if (question.type === 'puzzle') {
-    highlightPuzzle(question, isCorrect);
+    highlightPuzzle(question, isCorrect, state.correctAnswer);
     return;
   }
 }
@@ -6677,12 +6691,15 @@ function highlightMatchPairs(question, correctAnswer) {
     if (!correct) return;
     const row = field.closest('.answer-row') || field.parentElement;
     if (!row) return;
+    row.classList.remove('correct-highlight', 'incorrect-highlight');
     if (normalizeTextAnswer(val) === normalizeTextAnswer(correct)) {
       row.classList.add('correct-highlight');
     } else {
       row.classList.add('incorrect-highlight');
     }
   });
+  // The links take their left item's green or red.
+  document.querySelectorAll('.match-pairs-wrap-interactive').forEach((wrap) => wrap.dispatchEvent(new Event('match-pairs-redraw')));
 }
 
 // Error hunt: color the rewrite textarea by verdict. The correct-answer panel is owned by
@@ -6772,14 +6789,80 @@ function highlightContextGap(question, isCorrect, correctAnswer) {
   });
 }
 
-function highlightPuzzle(question, isCorrect) {
-  // Color the assembled token row as a single unit. Per-token coloring would mislead —
-  // a wrong order doesn't mean any individual token is wrong.
+// The puzzle's pieces in the answer key's order: question.items when the
+// question carries the key, else split back out of the reveal text the server
+// sends ("Mercury > Venus > …"). Null when that text doesn't split into exactly
+// the puzzle's pieces (a piece that itself contains " > ").
+function puzzleExpectedOrder(question, correctAnswer) {
+  if (Array.isArray(question?.items) && question.items.length) return question.items.map((s) => String(s ?? ''));
+  const text = String(correctAnswer || '').trim();
+  const count = Number(question?.length) || (Array.isArray(question?.options) ? question.options.length : 0);
+  if (!text || !count) return null;
+  const parts = text.split(/\s+[>➔]\s+/);
+  return parts.length === count ? parts : null;
+}
+
+// One entry per slot of the answer key: { text, ok }, ok when the student put
+// that piece in that slot. Compared slot by slot after normalizeTextAnswer,
+// exactly as the server grades, so the colours always agree with the verdict.
+function puzzleSlotMarks(question, correctAnswer, placed) {
+  const expected = puzzleExpectedOrder(question, correctAnswer);
+  if (!expected) return null;
+  return expected.map((text, i) => ({
+    text,
+    ok: i < placed.length && normalizeTextAnswer(placed[i]) === normalizeTextAnswer(text),
+  }));
+}
+
+// The "Correct Answer" box's text. A wrong puzzle's answer marks the pieces
+// that belong in the slots the student got wrong (dashed green, like a missed
+// MCQ choice), matching the red pieces in their row. Rewritten only when the
+// content changes, since the screen re-renders often.
+function fillJoinRevealContent(contentEl, question, correctText, verdict) {
+  const placed = question?.type === 'puzzle' && verdict === false
+    ? [...document.querySelectorAll('.puzzle-selected [data-puzzle-piece]')].map((el) => el.dataset.puzzlePiece)
+    : null;
+  const slots = placed ? puzzleSlotMarks(question, correctText, placed) : null;
+  const key = slots ? `${correctText}\n${slots.map((s) => (s.ok ? 1 : 0)).join('')}` : correctText;
+  if (contentEl.dataset.revealKey === key) return;
+  contentEl.dataset.revealKey = key;
+  if (!slots) {
+    contentEl.textContent = correctText;
+    return;
+  }
+  contentEl.textContent = '';
+  slots.forEach((slot, i) => {
+    if (i) contentEl.append(' > ');
+    const piece = document.createElement('span');
+    piece.className = slot.ok ? 'puzzle-reveal-piece' : 'puzzle-reveal-piece puzzle-reveal-fix';
+    piece.textContent = slot.text;
+    contentEl.append(piece);
+  });
+}
+
+// Each placed piece turns green in its right slot and red in a wrong one, so
+// the student sees which pieces to move rather than a whole row of red. When
+// the key isn't known, the row is coloured as one; when every placed piece is
+// right but the verdict is wrong, the puzzle was left unfinished and the row
+// itself carries the red.
+function highlightPuzzle(question, isCorrect, correctAnswer) {
   const selected = document.querySelector('.puzzle-selected');
   if (!selected) return;
+  const rows = [...selected.querySelectorAll('[data-puzzle-piece]')];
   selected.classList.remove('correct-highlight', 'incorrect-highlight');
-  if (isCorrect === true) selected.classList.add('correct-highlight');
-  else if (isCorrect === false) selected.classList.add('incorrect-highlight');
+  rows.forEach((row) => row.classList.remove('correct-highlight', 'incorrect-highlight'));
+  if (isCorrect === true) {
+    rows.forEach((row) => row.classList.add('correct-highlight'));
+    return;
+  }
+  if (isCorrect !== false) return;
+  const slots = puzzleSlotMarks(question, correctAnswer, rows.map((row) => row.dataset.puzzlePiece));
+  if (!slots) {
+    selected.classList.add('incorrect-highlight');
+    return;
+  }
+  rows.forEach((row, i) => row.classList.add(slots[i]?.ok ? 'correct-highlight' : 'incorrect-highlight'));
+  if (slots.slice(0, rows.length).every((slot) => slot.ok)) selected.classList.add('incorrect-highlight');
 }
 
 function setStatus(el, text, mode = '') {

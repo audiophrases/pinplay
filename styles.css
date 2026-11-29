@@ -2920,6 +2920,80 @@ textarea.join-answer-input:focus {
   box-shadow: inset 0 0 0 2px rgba(52, 211, 153, .22);
 }
 
+/* The student's match pairs: every item in a column as wide as the widest and
+   at least 48px tall, so short words still make an easy tap target. The
+   projector preview has no -interactive class and keeps its own sizes. */
+.match-pairs-wrap-interactive .match-pairs-col {
+  gap: .6rem;
+  justify-items: stretch;
+}
+
+.match-pairs-wrap-interactive .match-pair-left,
+.match-pairs-wrap-interactive .match-pairs-item-right {
+  width: 100%;
+  min-height: 3rem;
+  padding: .7rem 1.1rem;
+  border: 2px solid var(--line);
+  border-radius: .75rem;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+  font-size: 1.05rem;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color .12s ease, background-color .12s ease, box-shadow .12s ease;
+}
+
+/* Hover only where there is a mouse: on a tablet it sticks after a tap and
+   reads as "picked". */
+@media (hover: hover) {
+  .match-pairs-wrap-interactive .match-pair-left:hover,
+  .match-pairs-wrap-interactive .match-pairs-item-right:hover {
+    border-color: #a5a3ff;
+    background: #f8f9ff;
+  }
+}
+
+/* Paired: the line shows the partner, a soft purple edge says "done". */
+.match-pairs-wrap-interactive .match-pair-left.filled,
+.match-pairs-wrap-interactive .match-pairs-item-right.paired {
+  border-color: #b9b7ff;
+}
+
+/* Picked, waiting for its partner: unmistakable, unlike "paired". */
+.match-pairs-wrap-interactive .match-pair-left.active,
+.match-pairs-wrap-interactive .match-pairs-item-right.active {
+  border-color: var(--primary);
+  background: #eceaff;
+  box-shadow: 0 0 0 3px rgba(96, 93, 255, .35);
+}
+
+.match-pairs-wrap-interactive .match-pair-left.match-drop-target {
+  border-color: #34d399;
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, .3);
+}
+
+/* Marked: the same green and red as a chosen MCQ answer. */
+.match-pairs-wrap-interactive .match-pair-left.correct-highlight {
+  border-color: var(--ok);
+  background: #60ff6587;
+  color: #087b00;
+  box-shadow: none;
+}
+
+.match-pairs-wrap-interactive .match-pair-left.incorrect-highlight {
+  border-color: var(--bad);
+  background: #ff8b8bb7;
+  color: #cb0000dd;
+  box-shadow: none;
+}
+
 .match-pairs-lines {
   position: absolute;
   inset: 0;
@@ -5075,6 +5149,17 @@ body.review-mode-active #joinSubmission {
   color: #b91c1c;
 }
 
+/* A wrong puzzle's answer: the pieces for the slots the student got wrong,
+   dashed green like a missed MCQ choice. */
+.student-answer-reveal-content .puzzle-reveal-fix {
+  display: inline-block;
+  padding: 0 .35rem;
+  border: 1px dashed var(--ok);
+  border-radius: .4rem;
+  background: #beffac;
+  color: #238015;
+}
+
 /* 🤖 AI check note (assignment setting): sky blue, apart from the teacher's red feedback. */
 .ai-note-reveal {
   background: #f0f9ff;
@@ -5111,6 +5196,9 @@ body.review-mode-active #joinSubmission {
   color: #991b1b !important;
 }
 
+/* The row itself is coloured only when its pieces can't be: the answer key is
+   unknown, or the puzzle was left unfinished. Otherwise each piece is green or
+   red (#joinAnswers .answer-row.correct-highlight / .incorrect-highlight). */
 .puzzle-selected.correct-highlight {
   outline: 2px solid var(--ok);
   outline-offset: 4px;

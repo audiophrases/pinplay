@@ -25425,6 +25425,15 @@ function renderMatchPairsColumns(container, leftItems, rightOptions, datasetKey)
     refreshUi();
   };
 
+  // Tapping the two ends of a link again cuts it: the touch-screen way to
+  // undo a pair (right-click still works with a mouse).
+  const unpair = (leftIdx) => {
+    rows[leftIdx].hidden.value = '';
+    selectedLeft = -1;
+    selectedRight = '';
+    refreshUi();
+  };
+
   const drawConnections = () => {
     lineLayer.innerHTML = '';
     const wrapRect = wrap.getBoundingClientRect();
@@ -25462,6 +25471,8 @@ function renderMatchPairsColumns(container, leftItems, rightOptions, datasetKey)
     });
   };
 
+  // "paired" (has a link) and "active" (picked, waiting for its partner) are
+  // separate looks, so a student can always see which item is picked.
   const refreshUi = () => {
     rows.forEach((row, idx) => {
       row.container.classList.toggle('active', idx === selectedLeft);
@@ -25472,8 +25483,8 @@ function renderMatchPairsColumns(container, leftItems, rightOptions, datasetKey)
     const used = new Set(rows.map((r) => String(r.hidden.value || '').trim()).filter(Boolean));
     rightCol.querySelectorAll('[data-match-right]').forEach((btn) => {
       const value = String(btn.dataset.matchRight || '');
-      const isUsed = used.has(value);
-      btn.classList.toggle('active', isUsed || value === selectedRight);
+      btn.classList.toggle('paired', used.has(value));
+      btn.classList.toggle('active', value === selectedRight);
       btn.disabled = false;
     });
 
@@ -25496,7 +25507,8 @@ function renderMatchPairsColumns(container, leftItems, rightOptions, datasetKey)
     row.append(leftText, hidden);
     row.addEventListener('click', () => {
       if (selectedRight) {
-        assignPair(i, selectedRight);
+        if (String(hidden.value || '') === selectedRight) unpair(i);
+        else assignPair(i, selectedRight);
         return;
       }
       selectedLeft = selectedLeft === i ? -1 : i;
@@ -25536,7 +25548,7 @@ function renderMatchPairsColumns(container, leftItems, rightOptions, datasetKey)
   rightOptions.forEach((opt) => {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'btn';
+    btn.className = 'btn match-pairs-item-right';
     btn.dataset.matchRight = String(opt || '');
     btn.textContent = String(opt || '');
     btn.draggable = true;
@@ -25544,7 +25556,8 @@ function renderMatchPairsColumns(container, leftItems, rightOptions, datasetKey)
     btn.addEventListener('click', () => {
       const value = btn.dataset.matchRight || '';
       if (selectedLeft >= 0) {
-        assignPair(selectedLeft, value);
+        if (String(rows[selectedLeft].hidden.value || '') === value) unpair(selectedLeft);
+        else assignPair(selectedLeft, value);
         return;
       }
       selectedRight = selectedRight === value ? '' : value;
