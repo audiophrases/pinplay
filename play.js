@@ -6802,14 +6802,18 @@ function puzzleExpectedOrder(question, correctAnswer) {
   return parts.length === count ? parts : null;
 }
 
-// Which placed pieces the student should move. Each piece is matched to its
-// place in the answer key (repeated words in turn, compared after
-// normalizeTextAnswer as the server grades). The pieces that lie on every
-// longest run of correctly ordered pieces stay; the rest are the ones to move.
-// So a phrase moved as a block marks only that phrase, not everything it
-// pushed along, and when two pieces are swapped either could be the one to
-// move, so both are marked. Neighbours that are also neighbours in the key
-// form a chunk the student built right (joinsNext).
+// Which placed pieces are right (kept) and which the student should move.
+// Each piece is matched to its place in the answer key (repeated words in
+// turn, compared after normalizeTextAnswer as the server grades). A piece is
+// right when both hold:
+//  - it is joined the right way to something: a neighbour that is also its
+//    neighbour in the key (a chunk built right, joinsNext), or the start/end
+//    of the row when it is the key's first/last piece. A piece on its own
+//    between mistakes is not right, even in its own slot.
+//  - it lies on every longest run of correctly ordered pieces. So a phrase
+//    moved as a block marks only that phrase, not everything it pushed
+//    along, and when two pieces are swapped either could be the one to move,
+//    so both are marked.
 //   pieces: per placed piece, { kept, joinsNext }
 //   slots:  per slot of the key, { text, fix }: fix when no kept piece fills it
 //           (its piece is to move, or was never placed)
@@ -6841,10 +6845,14 @@ function puzzleOrderMarks(question, correctAnswer, placed) {
   // A piece is on every longest run when no other piece could take its step.
   const perStep = new Map();
   onSome.forEach((on, i) => { if (on) perStep.set(ending[i], (perStep.get(ending[i]) || 0) + 1); });
-  const kept = onSome.map((on, i) => on && perStep.get(ending[i]) === 1);
+  const joinsNext = at.map((slot, i) => slot >= 0 && i + 1 < n && at[i + 1] === slot + 1);
+  const joined = at.map((slot, i) => slot >= 0 && (
+    joinsNext[i] || (i > 0 && joinsNext[i - 1])
+    || (i === 0 && slot === 0) || (i === n - 1 && slot === expected.length - 1)));
+  const kept = onSome.map((on, i) => on && perStep.get(ending[i]) === 1 && joined[i]);
   const keptSlots = new Set(at.filter((slot, i) => kept[i]));
   return {
-    pieces: at.map((slot, i) => ({ kept: kept[i], joinsNext: slot >= 0 && i + 1 < n && at[i + 1] === slot + 1 })),
+    pieces: at.map((slot, i) => ({ kept: kept[i], joinsNext: joinsNext[i] })),
     slots: expected.map((text, slot) => ({ text, fix: !keptSlots.has(slot) })),
   };
 }
