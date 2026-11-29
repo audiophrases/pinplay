@@ -5212,6 +5212,21 @@ body.review-mode-active #joinSubmission {
   background: rgba(220, 38, 38, 0.06);
 }
 
+/* A marked puzzle: pieces the student put side by side as in the answer key
+   are drawn as one block, so a chunk built right shows as a unit even when
+   it sits in the wrong place. */
+#joinAnswers .puzzle-selected .answer-row.puzzle-join-next {
+  border-top-right-radius: 0 !important;
+  border-bottom-right-radius: 0 !important;
+  border-right-width: 1px !important;
+  margin-right: -.18rem !important;
+}
+#joinAnswers .puzzle-selected .answer-row.puzzle-join-prev {
+  border-top-left-radius: 0 !important;
+  border-bottom-left-radius: 0 !important;
+  border-left-width: 1px !important;
+}
+
 @keyframes revealFadeIn {
   from {
     opacity: 0;

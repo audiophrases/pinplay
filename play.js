@@ -6802,28 +6802,63 @@ function puzzleExpectedOrder(question, correctAnswer) {
   return parts.length === count ? parts : null;
 }
 
-// One entry per slot of the answer key: { text, ok }, ok when the student put
-// that piece in that slot. Compared slot by slot after normalizeTextAnswer,
-// exactly as the server grades, so the colours always agree with the verdict.
-function puzzleSlotMarks(question, correctAnswer, placed) {
+// Which placed pieces the student should move. Each piece is matched to its
+// place in the answer key (repeated words in turn, compared after
+// normalizeTextAnswer as the server grades). The pieces that lie on every
+// longest run of correctly ordered pieces stay; the rest are the ones to move.
+// So a phrase moved as a block marks only that phrase, not everything it
+// pushed along, and when two pieces are swapped either could be the one to
+// move, so both are marked. Neighbours that are also neighbours in the key
+// form a chunk the student built right (joinsNext).
+//   pieces: per placed piece, { kept, joinsNext }
+//   slots:  per slot of the key, { text, fix }: fix when no kept piece fills it
+//           (its piece is to move, or was never placed)
+function puzzleOrderMarks(question, correctAnswer, placed) {
   const expected = puzzleExpectedOrder(question, correctAnswer);
   if (!expected) return null;
-  return expected.map((text, i) => ({
-    text,
-    ok: i < placed.length && normalizeTextAnswer(placed[i]) === normalizeTextAnswer(text),
-  }));
+  const free = new Map();
+  expected.forEach((text, slot) => {
+    const key = normalizeTextAnswer(text);
+    free.set(key, [...(free.get(key) || []), slot]);
+  });
+  const at = placed.map((text) => free.get(normalizeTextAnswer(text))?.shift() ?? -1);
+  const n = at.length;
+  // ending[i] / starting[i]: the longest correctly ordered run ending / starting at piece i.
+  const ending = at.map(() => 0);
+  const starting = at.map(() => 0);
+  for (let i = 0; i < n; i++) {
+    if (at[i] < 0) continue;
+    ending[i] = 1;
+    for (let j = 0; j < i; j++) if (at[j] >= 0 && at[j] < at[i]) ending[i] = Math.max(ending[i], ending[j] + 1);
+  }
+  for (let i = n - 1; i >= 0; i--) {
+    if (at[i] < 0) continue;
+    starting[i] = 1;
+    for (let j = i + 1; j < n; j++) if (at[j] > at[i]) starting[i] = Math.max(starting[i], starting[j] + 1);
+  }
+  const longest = Math.max(0, ...ending);
+  const onSome = at.map((slot, i) => slot >= 0 && ending[i] + starting[i] - 1 === longest);
+  // A piece is on every longest run when no other piece could take its step.
+  const perStep = new Map();
+  onSome.forEach((on, i) => { if (on) perStep.set(ending[i], (perStep.get(ending[i]) || 0) + 1); });
+  const kept = onSome.map((on, i) => on && perStep.get(ending[i]) === 1);
+  const keptSlots = new Set(at.filter((slot, i) => kept[i]));
+  return {
+    pieces: at.map((slot, i) => ({ kept: kept[i], joinsNext: slot >= 0 && i + 1 < n && at[i + 1] === slot + 1 })),
+    slots: expected.map((text, slot) => ({ text, fix: !keptSlots.has(slot) })),
+  };
 }
 
-// The "Correct Answer" box's text. A wrong puzzle's answer marks the pieces
-// that belong in the slots the student got wrong (dashed green, like a missed
-// MCQ choice), matching the red pieces in their row. Rewritten only when the
-// content changes, since the screen re-renders often.
+// The "Correct Answer" box's text. A wrong puzzle's answer marks where the
+// pieces to move (and any never placed) belong, dashed green like a missed
+// MCQ choice, matching the red pieces in the student's row. Rewritten only
+// when the content changes, since the screen re-renders often.
 function fillJoinRevealContent(contentEl, question, correctText, verdict) {
   const placed = question?.type === 'puzzle' && verdict === false
     ? [...document.querySelectorAll('.puzzle-selected [data-puzzle-piece]')].map((el) => el.dataset.puzzlePiece)
     : null;
-  const slots = placed ? puzzleSlotMarks(question, correctText, placed) : null;
-  const key = slots ? `${correctText}\n${slots.map((s) => (s.ok ? 1 : 0)).join('')}` : correctText;
+  const slots = placed ? puzzleOrderMarks(question, correctText, placed)?.slots : null;
+  const key = slots ? `${correctText}\n${slots.map((s) => (s.fix ? 1 : 0)).join('')}` : correctText;
   if (contentEl.dataset.revealKey === key) return;
   contentEl.dataset.revealKey = key;
   if (!slots) {
@@ -6834,35 +6869,43 @@ function fillJoinRevealContent(contentEl, question, correctText, verdict) {
   slots.forEach((slot, i) => {
     if (i) contentEl.append(' > ');
     const piece = document.createElement('span');
-    piece.className = slot.ok ? 'puzzle-reveal-piece' : 'puzzle-reveal-piece puzzle-reveal-fix';
+    piece.className = slot.fix ? 'puzzle-reveal-piece puzzle-reveal-fix' : 'puzzle-reveal-piece';
     piece.textContent = slot.text;
     contentEl.append(piece);
   });
 }
 
-// Each placed piece turns green in its right slot and red in a wrong one, so
-// the student sees which pieces to move rather than a whole row of red. When
-// the key isn't known, the row is coloured as one; when every placed piece is
-// right but the verdict is wrong, the puzzle was left unfinished and the row
+// A wrong puzzle: the pieces to keep turn green and the pieces to move turn
+// red (puzzleOrderMarks), and each chunk built right is drawn as one joined
+// block, so the student sees what to move rather than a whole row of red.
+// When the key isn't known, the row is coloured as one; when nothing needs
+// moving but the verdict is wrong, the puzzle was left unfinished and the row
 // itself carries the red.
 function highlightPuzzle(question, isCorrect, correctAnswer) {
   const selected = document.querySelector('.puzzle-selected');
   if (!selected) return;
   const rows = [...selected.querySelectorAll('[data-puzzle-piece]')];
   selected.classList.remove('correct-highlight', 'incorrect-highlight');
-  rows.forEach((row) => row.classList.remove('correct-highlight', 'incorrect-highlight'));
+  rows.forEach((row) => row.classList.remove('correct-highlight', 'incorrect-highlight', 'puzzle-join-next', 'puzzle-join-prev'));
   if (isCorrect === true) {
     rows.forEach((row) => row.classList.add('correct-highlight'));
     return;
   }
   if (isCorrect !== false) return;
-  const slots = puzzleSlotMarks(question, correctAnswer, rows.map((row) => row.dataset.puzzlePiece));
-  if (!slots) {
+  const marks = puzzleOrderMarks(question, correctAnswer, rows.map((row) => row.dataset.puzzlePiece));
+  if (!marks) {
     selected.classList.add('incorrect-highlight');
     return;
   }
-  rows.forEach((row, i) => row.classList.add(slots[i]?.ok ? 'correct-highlight' : 'incorrect-highlight'));
-  if (slots.slice(0, rows.length).every((slot) => slot.ok)) selected.classList.add('incorrect-highlight');
+  rows.forEach((row, i) => {
+    const piece = marks.pieces[i];
+    row.classList.add(piece.kept ? 'correct-highlight' : 'incorrect-highlight');
+    if (piece.joinsNext) {
+      row.classList.add('puzzle-join-next');
+      rows[i + 1].classList.add('puzzle-join-prev');
+    }
+  });
+  if (marks.pieces.every((piece) => piece.kept)) selected.classList.add('incorrect-highlight');
 }
 
 function setStatus(el, text, mode = '') {
