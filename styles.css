@@ -2979,15 +2979,17 @@ textarea.join-answer-input:focus {
   box-shadow: 0 0 0 3px rgba(52, 211, 153, .3);
 }
 
-/* Marked: the same green and red as a chosen MCQ answer. */
-.match-pairs-wrap-interactive .match-pair-left.correct-highlight {
+/* Marked: the same green and red as a chosen MCQ answer, on both ends of a link. */
+.match-pairs-wrap-interactive .match-pair-left.correct-highlight,
+.match-pairs-wrap-interactive .match-pairs-item-right.correct-highlight {
   border-color: var(--ok);
   background: #60ff6587;
   color: #087b00;
   box-shadow: none;
 }
 
-.match-pairs-wrap-interactive .match-pair-left.incorrect-highlight {
+.match-pairs-wrap-interactive .match-pair-left.incorrect-highlight,
+.match-pairs-wrap-interactive .match-pairs-item-right.incorrect-highlight {
   border-color: var(--bad);
   background: #ff8b8bb7;
   color: #cb0000dd;
@@ -5158,6 +5160,11 @@ body.review-mode-active #joinSubmission {
   border-radius: .4rem;
   background: #beffac;
   color: #238015;
+}
+
+/* A wrong match: one line per pair to fix. */
+.student-answer-reveal-content .match-reveal-fix + .match-reveal-fix {
+  margin-top: .3rem;
 }
 
 /* 🤖 AI check note (assignment setting): sky blue, apart from the teacher's red feedback. */

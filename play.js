@@ -6037,13 +6037,10 @@ function renderMatchPairsColumns(container, leftItems, rightOptions, datasetKey,
       const x2 = rightRect.left - wrapRect.left;
       const y2 = rightRect.top + (rightRect.height / 2) - wrapRect.top;
 
-      // Once marked, a link is green or red like its left item; before that
-      // each link gets its own colour so crossing lines stay apart.
+      // Each link keeps its own colour, also once marked, so crossing lines
+      // stay apart; the green/red verdict is on the left item.
       const colorList = ['#FF3B30', '#FF9500', '#FFCC00', '#4CD964', '#5AC8FA', '#007AFF', '#5856D6', '#FF2D55'];
-      const marked = row.container.classList;
-      const lineColor = marked.contains('correct-highlight') ? '#16a34a'
-        : marked.contains('incorrect-highlight') ? '#dc2626'
-          : colorList[idx % colorList.length];
+      const lineColor = colorList[idx % colorList.length];
 
       const line = document.createElementNS(svgNs, 'line');
       line.setAttribute('x1', String(Math.max(0, x1)));
@@ -6075,7 +6072,6 @@ function renderMatchPairsColumns(container, leftItems, rightOptions, datasetKey,
 
     requestAnimationFrame(drawConnections);
   };
-  wrap.addEventListener('match-pairs-redraw', () => requestAnimationFrame(drawConnections));
 
   leftItems.forEach((left, i) => {
     const row = document.createElement('button');
@@ -6670,36 +6666,47 @@ function highlightChoiceAnswers(question, correctAnswerStr) {
   });
 }
 
-// Match pairs: highlight each pair row. The right match for each left item
-// comes from the server's reveal ("left→right | …"), or the answer key once
-// the attempt is submitted. Fields follow question.leftItems order.
-function highlightMatchPairs(question, correctAnswer) {
+// Match pairs: each left item's link (chosen, '' when unlinked) and its right
+// match. The right match comes from the server's reveal ("left→right | …"),
+// or the answer key once the attempt is submitted. Fields follow
+// question.leftItems order.
+function matchPairsMarks(question, correctAnswer) {
   const rightFor = new Map();
-  (Array.isArray(question.pairs) ? question.pairs : []).forEach((p) => {
+  (Array.isArray(question?.pairs) ? question.pairs : []).forEach((p) => {
     rightFor.set(String(p?.left || '').trim(), String(p?.right || '').trim());
   });
   String(correctAnswer || '').split(' | ').forEach((part) => {
-    const at = part.indexOf('→');
-    if (at > 0) rightFor.set(part.slice(0, at).trim(), part.slice(at + 1).trim());
+    const pair = part.match(/^(.+?)\s*[→➔]\s*(.+)$/);
+    if (pair) rightFor.set(pair[1].trim(), pair[2].trim());
   });
-  const leftItems = Array.isArray(question.leftItems) ? question.leftItems : (question.pairs || []).map((p) => p?.left);
-  const fields = document.querySelectorAll('[data-join-pair]'); // Scope broadened to catch elements in the overlay
-  fields.forEach((field, idx) => {
-    const val = String(field.value || '').trim();
-    if (!val) return;
-    const correct = rightFor.get(String(leftItems[idx] || '').trim());
-    if (!correct) return;
+  const leftItems = Array.isArray(question?.leftItems) ? question.leftItems : (question?.pairs || []).map((p) => p?.left);
+  const fields = [...document.querySelectorAll('[data-join-pair]')]; // Scope broadened to catch elements in the overlay
+  return fields.map((field, idx) => {
+    const left = String(leftItems[idx] || '').trim();
+    const chosen = String(field.value || '').trim();
+    const correct = rightFor.get(left) || '';
+    const ok = !!chosen && !!correct && normalizeTextAnswer(chosen) === normalizeTextAnswer(correct);
+    return { field, left, chosen, correct, ok };
+  });
+}
+
+// Match pairs: each linked pair turns green or red at both ends, the left
+// item and the right item it links to. The lines keep their own colours.
+function highlightMatchPairs(question, correctAnswer) {
+  const marks = matchPairsMarks(question, correctAnswer);
+  document.querySelectorAll('.match-pairs-wrap [data-match-right]')
+    .forEach((btn) => btn.classList.remove('correct-highlight', 'incorrect-highlight'));
+  marks.forEach(({ field, chosen, correct, ok }) => {
     const row = field.closest('.answer-row') || field.parentElement;
     if (!row) return;
     row.classList.remove('correct-highlight', 'incorrect-highlight');
-    if (normalizeTextAnswer(val) === normalizeTextAnswer(correct)) {
-      row.classList.add('correct-highlight');
-    } else {
-      row.classList.add('incorrect-highlight');
-    }
+    if (!chosen || !correct) return;
+    const mark = ok ? 'correct-highlight' : 'incorrect-highlight';
+    row.classList.add(mark);
+    const wrap = field.closest('.match-pairs-wrap');
+    const target = wrap && [...wrap.querySelectorAll('[data-match-right]')].find((btn) => btn.dataset.matchRight === chosen);
+    if (target) target.classList.add(mark);
   });
-  // The links take their left item's green or red.
-  document.querySelectorAll('.match-pairs-wrap-interactive').forEach((wrap) => wrap.dispatchEvent(new Event('match-pairs-redraw')));
 }
 
 // Error hunt: color the rewrite textarea by verdict. The correct-answer panel is owned by
@@ -6859,16 +6866,37 @@ function puzzleOrderMarks(question, correctAnswer, placed) {
 
 // The "Correct Answer" box's text. A wrong puzzle's answer marks where the
 // pieces to move (and any never placed) belong, dashed green like a missed
-// MCQ choice, matching the red pieces in the student's row. Rewritten only
-// when the content changes, since the screen re-renders often.
+// MCQ choice, matching the red pieces in the student's row. A wrong match
+// lists only the pairs to fix (linked wrong or left unlinked), one per line.
+// Rewritten only when the content changes, since the screen re-renders often.
 function fillJoinRevealContent(contentEl, question, correctText, verdict) {
   const placed = question?.type === 'puzzle' && verdict === false
     ? [...document.querySelectorAll('.puzzle-selected [data-puzzle-piece]')].map((el) => el.dataset.puzzlePiece)
     : null;
   const slots = placed ? puzzleOrderMarks(question, correctText, placed)?.slots : null;
-  const key = slots ? `${correctText}\n${slots.map((s) => (s.fix ? 1 : 0)).join('')}` : correctText;
+  const fixes = question?.type === 'match_pairs' && verdict === false
+    ? matchPairsMarks(question, correctText).filter((m) => m.correct && !m.ok)
+    : [];
+  const key = slots ? `${correctText}\n${slots.map((s) => (s.fix ? 1 : 0)).join('')}`
+    : fixes.length ? `${correctText}\n${fixes.map((m) => m.left).join('\n')}`
+      : correctText;
   if (contentEl.dataset.revealKey === key) return;
   contentEl.dataset.revealKey = key;
+  if (fixes.length) {
+    contentEl.textContent = '';
+    fixes.forEach(({ left, correct }) => {
+      const line = document.createElement('div');
+      line.className = 'match-reveal-fix';
+      const leftEl = document.createElement('strong');
+      leftEl.textContent = left;
+      const rightEl = document.createElement('span');
+      rightEl.className = 'puzzle-reveal-fix';
+      rightEl.textContent = correct;
+      line.append(leftEl, ' → ', rightEl);
+      contentEl.append(line);
+    });
+    return;
+  }
   if (!slots) {
     contentEl.textContent = correctText;
     return;
