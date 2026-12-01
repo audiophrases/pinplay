@@ -6864,9 +6864,10 @@ function puzzleOrderMarks(question, correctAnswer, placed) {
   };
 }
 
-// The "Correct Answer" box's text. A wrong puzzle's answer marks where the
-// pieces to move (and any never placed) belong, dashed green like a missed
-// MCQ choice, matching the red pieces in the student's row. A wrong match
+// The "Correct Answer" box's text. A wrong puzzle's answer shows only the
+// pieces to move (and any never placed), dashed green like a missed MCQ
+// choice, matching the red pieces in the student's row; the pieces already
+// right are left out, a "…" where each run of them goes. A wrong match
 // lists only the pairs to fix (linked wrong or left unlinked), one per line.
 // Rewritten only when the content changes, since the screen re-renders often.
 function fillJoinRevealContent(contentEl, question, correctText, verdict) {
@@ -6897,16 +6898,19 @@ function fillJoinRevealContent(contentEl, question, correctText, verdict) {
     });
     return;
   }
-  if (!slots) {
+  if (!slots || !slots.some((slot) => slot.fix)) {
     contentEl.textContent = correctText;
     return;
   }
+  // The pieces already right are green in the student's row: each run of them
+  // is one "…" here, so the box shows only the pieces to move, in their places.
   contentEl.textContent = '';
   slots.forEach((slot, i) => {
+    if (!slot.fix && i && !slots[i - 1].fix) return;
     if (i) contentEl.append(' > ');
     const piece = document.createElement('span');
-    piece.className = slot.fix ? 'puzzle-reveal-piece puzzle-reveal-fix' : 'puzzle-reveal-piece';
-    piece.textContent = slot.text;
+    piece.className = slot.fix ? 'puzzle-reveal-piece puzzle-reveal-fix' : 'puzzle-reveal-kept';
+    piece.textContent = slot.fix ? slot.text : '…';
     contentEl.append(piece);
   });
 }

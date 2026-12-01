@@ -5162,6 +5162,11 @@ body.review-mode-active #joinSubmission {
   color: #238015;
 }
 
+/* The pieces already right in a wrong puzzle: one muted "…" per run. */
+.student-answer-reveal-content .puzzle-reveal-kept {
+  color: #94a3b8;
+}
+
 /* A wrong match: one line per pair to fix. */
 .student-answer-reveal-content .match-reveal-fix + .match-reveal-fix {
   margin-top: .3rem;
