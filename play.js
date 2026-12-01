@@ -181,6 +181,8 @@ const live = {
       pollingTimer: null,
       forceAutoAdvance: false,
       pendingComplete: false,
+      // A slide's "seen" save started by →, Space, › or Next unanswered is on its way.
+      slideSaving: false,
       resultsDrawerOpen: true,
       bypassAllAnsweredScreen: false,
       // Flipped once the student first tries to step past the last question.
@@ -1046,11 +1048,33 @@ function clampAssignmentIndex(index, total) {
   return Math.max(0, Math.min(Math.round(Number(index || 0)), total - 1));
 }
 
+// The slide on screen is not saved yet, and its Continue button would save it.
+function isUnsavedAssignmentSlide() {
+  return live.player.currentQuestion?.type === 'slide'
+    && !live.player.assignment.retake?.active
+    && !!joinSubmitBtn && joinSubmitBtn.dataset.mode === 'save'
+    && !joinSubmitBtn.disabled && !joinSubmitBtn.classList.contains('hidden');
+}
+
+// A teaching slide is answered by being seen. Leaving one forward (→, Space,
+// ›, Next unanswered) does what its Continue button does: saves it as seen and
+// moves on. Skipped unsaved, it stayed a blank, and going past the last
+// question sent the student back to it. True when the slide is being saved (or
+// already was, as a held → repeats): the caller does not move.
+function leaveSlideAsSeen() {
+  if (live.player.assignment.slideSaving) return true;
+  if (!isUnsavedAssignmentSlide()) return false;
+  live.player.assignment.slideSaving = true;
+  submitLiveAnswer().finally(() => { live.player.assignment.slideSaving = false; });
+  return true;
+}
+
 function moveAssignmentIndex(delta) {
   if (live.player.mode !== 'assignment') return;
   const total = Number(live.player.assignment.state?.attempt?.assignment?.totalQuestions || live.player.assignment.state?.attempt?.assignment?.quiz?.questions?.length || 0);
   if (total <= 0) return;
   const step = Number(delta || 0);
+  if (step > 0 && !isAdaptiveAssignmentOpen() && leaveSlideAsSeen()) return;
   const currentIdx = Number(live.player.assignment.currentIndex || 0);
   const requested = currentIdx + step;
   if (isAdaptiveAssignmentOpen()) {
@@ -1227,6 +1251,8 @@ function moveAssignmentToNextUnanswered() {
   const state = live.player.assignment.state;
   const total = Number(state?.attempt?.assignment?.totalQuestions || state?.attempt?.assignment?.quiz?.questions?.length || 0);
   if (total <= 0) return;
+
+  if (!isAdaptiveAssignmentOpen() && leaveSlideAsSeen()) return;
 
   const answered = new Set(Array.isArray(state?.attempt?.answeredQIndexes) ? state.attempt.answeredQIndexes.map((x) => Number(x)) : []);
   const current = clampAssignmentIndex(live.player.assignment.currentIndex || 0, total);
