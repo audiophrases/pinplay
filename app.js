@@ -505,6 +505,7 @@ const assignmentGradingSummaryEl = document.getElementById('assignmentGradingSum
 const assignmentGradingListEl = document.getElementById('assignmentGradingList');
 const gradeByQuestionBtnEl = document.getElementById('gradeByQuestionBtn');
 const gradeByStudentBtnEl = document.getElementById('gradeByStudentBtn');
+const assignmentReportBtnEl = document.getElementById('assignmentReportBtn');
 const aiGradePackAssignmentBtnEl = document.getElementById('aiGradePackAssignmentBtn');
 const livePinEl = document.getElementById('livePin');
 const livePhaseEl = document.getElementById('livePhase');
@@ -7212,6 +7213,14 @@ function bindLiveEvents() {
       if (assignmentGradingSummaryEl) assignmentGradingSummaryEl.textContent = t("Grade-by-question error: {p1}", { p1: err.message });
     });
   });
+  if (assignmentReportBtnEl) assignmentReportBtnEl.addEventListener('click', () => {
+    const code = assignmentResultsCache?.code || assignmentResultsOpenCode;
+    if (!code) {
+      if (assignmentGradingSummaryEl) assignmentGradingSummaryEl.textContent = t('Open View results on an assignment first.');
+      return;
+    }
+    openAssignmentReport(code);
+  });
   if (gradeByStudentBtnEl) gradeByStudentBtnEl.addEventListener('click', () => {
     const code = assignmentResultsCache?.code;
     if (!code) {
@@ -12633,6 +12642,610 @@ function openStudentResults(students) {
       : (oneClass || 'students');
     const slug = String(who).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'students';
     downloadTextFile(studentResultsCsv({ ...summary, students: shown }), `pinplay-results-${slug}.csv`, 'text/csv;charset=utf-8');
+  });
+
+  document.body.appendChild(overlay);
+  closeBtn.focus();
+  load();
+}
+
+// ==================== Assignment report ====================
+// 📊 Report, in an assignment's results: what every student answered, question
+// by question. Which option each student picked, the wrong answers students
+// share, gap by gap; a grid of students × questions; one student's answers;
+// and a CSV with one line per answer, for a spreadsheet or an AI. The Worker
+// marks the answers (/api/assignments/report) the same way the score does.
+
+const ASSIGNMENT_REPORT_MARKS = { right: '✓', partial: '◐', wrong: '✗', blank: '–', pending: '⏳', poll: '•' };
+const ASSIGNMENT_REPORT_MARKED = ['right', 'partial', 'wrong', 'blank'];
+const ASSIGNMENT_REPORT_TOP = 8; // answers listed before the rest fold away
+
+function assignmentReportClass(a) {
+  return String(a?.className || a?._class || '').trim();
+}
+
+function assignmentReportStudentKey(a) {
+  return String(a?.studentKey || a?.studentEmail || String(a?.studentName || '').trim().toLowerCase() || a?.id || '');
+}
+
+// Which attempts the report shows: one per student (their best, first or
+// latest) or every attempt; of one class; handed in only. Oldest first.
+function assignmentReportPick(attempts, { mode = 'best', className = '', submittedOnly = false } = {}) {
+  const list = (Array.isArray(attempts) ? attempts : [])
+    .filter((a) => (!className || assignmentReportClass(a) === className) && (!submittedOnly || a?.submitted))
+    .sort((a, b) => Number(a?.startedAt || 0) - Number(b?.startedAt || 0));
+  if (mode === 'all') return list;
+  // Later attempts come later in the list, so ">=" gives them a tie.
+  const better = {
+    first: () => false,
+    latest: () => true,
+    best: (a, cur) => Number(a.score || 0) >= Number(cur.score || 0),
+  }[mode] || (() => true);
+  const byStudent = new Map();
+  list.forEach((a) => {
+    const key = assignmentReportStudentKey(a);
+    const cur = byStudent.get(key);
+    if (!cur || better(a, cur)) byStudent.set(key, a);
+  });
+  return [...byStudent.values()];
+}
+
+// Each attempt's number among its student's attempts: 1 is their first.
+function assignmentReportAttemptNumbers(attempts) {
+  const seen = new Map();
+  const out = new Map();
+  (Array.isArray(attempts) ? attempts : []).slice()
+    .sort((a, b) => Number(a?.startedAt || 0) - Number(b?.startedAt || 0))
+    .forEach((a) => {
+      const key = assignmentReportStudentKey(a);
+      const n = (seen.get(key) || 0) + 1;
+      seen.set(key, n);
+      out.set(a.id, n);
+    });
+  return out;
+}
+
+// Answers typed the same way, give or take case, spaces and an end full stop.
+function assignmentReportGroupKey(text) {
+  return String(text || '').toLowerCase().replace(/\s+/g, ' ').replace(/[\s.,;:!?¡¿]+$/u, '').trim();
+}
+
+// Per question, over the attempts shown: how many got it right, partly, wrong
+// or left it blank; its average mark (pct, partial credit counted, blanks as
+// zero); and what was answered: who picked each option, each gap's or pair's
+// wrong answers, the answers grouped as typed, or (teacher-graded) every one.
+function assignmentReportStats(questions, attempts) {
+  const byCount = (x, y) => y.names.length - x.names.length;
+  const add = (groups, text, v, name) => {
+    const key = v === 'blank' ? '' : assignmentReportGroupKey(text);
+    const g = groups.get(key) || { text: v === 'blank' ? '' : String(text || ''), v, names: [] };
+    g.names.push(name);
+    groups.set(key, g);
+  };
+  return (Array.isArray(questions) ? questions : []).map((q) => {
+    const s = {
+      q, answered: 0, right: 0, partial: 0, wrong: 0, blank: 0, pending: 0, poll: 0, marked: 0, points: 0, pct: null,
+      options: Array.isArray(q.options) ? q.options.map((o, i) => ({ ...o, i, names: [] })) : null,
+      parts: Array.isArray(q.parts) ? q.parts.map((label) => ({ label, n: 0, right: 0, answers: new Map() })) : null,
+      groups: new Map(),
+      entries: [],
+    };
+    (Array.isArray(attempts) ? attempts : []).forEach((a) => {
+      const ans = a?.answers?.[q.qIndex];
+      if (!ans) return;
+      const name = String(a.studentName || t('Student'));
+      s.answered += 1;
+      if (['right', 'partial', 'wrong', 'blank', 'pending', 'poll'].includes(ans.v)) s[ans.v] += 1;
+      if (ASSIGNMENT_REPORT_MARKED.includes(ans.v)) {
+        s.marked += 1;
+        s.points += Math.max(0, Math.min(q.maxPoints, Number(ans.p || 0)));
+      }
+      if (s.options) (ans.k || []).forEach((i) => s.options[i]?.names.push(name));
+      if (s.parts) (ans.parts || []).forEach((part, i) => {
+        const slot = s.parts[i];
+        if (!slot) return;
+        slot.n += 1;
+        if (part.v === 'right') slot.right += 1;
+        else add(slot.answers, part.t, part.v, name);
+      });
+      if (q.teacherGraded) s.entries.push({ name, attempt: a, ans });
+      else if (!s.options) add(s.groups, ans.t, ans.v, name);
+    });
+    s.pct = s.marked && q.maxPoints ? Math.round((s.points / (s.marked * q.maxPoints)) * 100) : null;
+    s.groups = [...s.groups.values()].sort(byCount);
+    if (s.parts) s.parts.forEach((p) => { p.answers = [...p.answers.values()].sort(byCount); });
+    return s;
+  });
+}
+
+// One line per answer, local times. Questions an attempt never reached are
+// "not answered"; an adaptive attempt's questions it was never given are left out.
+function assignmentReportCsv(report, attempts) {
+  const esc = (v) => {
+    const s = String(v ?? '');
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const stamp = (ms) => {
+    if (!ms) return '';
+    const d = new Date(Number(ms));
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  };
+  const results = { right: 'right', partial: 'partial', wrong: 'wrong', blank: 'blank', pending: 'to grade', poll: 'poll' };
+  const numbers = assignmentReportAttemptNumbers(report?.attempts);
+  const questions = Array.isArray(report?.questions) ? report.questions : [];
+  const lines = ['student,email,class,attempt,counted,started,handed_in,status,attempt_percent,question,question_id,type,level,section,prompt,options,correct_answer,student_answer,result,points,max_points,teacher_correction,ai_note'];
+  (Array.isArray(attempts) ? attempts : []).forEach((a) => {
+    const who = [
+      a.studentName, a.studentEmail, assignmentReportClass(a), numbers.get(a.id) || '', a.setAside ? 'no' : 'yes',
+      stamp(a.startedAt), stamp(a.submittedAt), a.submitted ? 'submitted' : 'in progress', a.pct ?? '',
+    ];
+    questions.forEach((q) => {
+      const ans = a.answers?.[q.qIndex];
+      if (!ans && a.adaptive) return;
+      const options = (q.options || []).map((o, i) => `${i + 1}. ${o.text}`).join(' | ');
+      lines.push([
+        ...who, `Q${q.qIndex + 1}`, q.id, q.type, q.level ?? '', q.section || '', q.prompt, options, q.correct,
+        ans ? ans.t : '', ans ? results[ans.v] || ans.v : 'not answered', ans?.p ?? '', q.maxPoints,
+        ans?.c || '', ans?.ai ? aiNoteForTeacher(ans.ai) : '',
+      ].map(esc).join(','));
+    });
+  });
+  return lines.join('\n');
+}
+
+function assignmentReportPct(n, of) {
+  return of ? Math.round((n / of) * 100) : 0;
+}
+
+// Who answered it, for a tooltip; a long class is cut short.
+function assignmentReportNames(names) {
+  const max = 40;
+  const shown = names.slice(0, max).join(', ');
+  return names.length > max ? `${shown}, … (+${names.length - max})` : shown;
+}
+
+function assignmentReportShort(text, max = 160) {
+  const s = String(text || '');
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+function assignmentReportLevel(level) {
+  return typeof level === 'number' ? t('Step {n}', { n: level }) : String(level || '');
+}
+
+// A bar: an option or an answer, how many gave it, and who (on hover).
+function assignmentReportBarHtml({ label, count, of, v, names = [], mark = '' }) {
+  const pct = assignmentReportPct(count, of);
+  const who = names.length ? ` title="${escapeHtml(assignmentReportNames(names))}"` : '';
+  return `<div class="ar-bar-row ar-v-${v}"${who}><span class="ar-bar-label"><span class="ar-mark">${mark}</span>${label}</span><span class="ar-bar"><span style="width:${pct}%"></span></span><span class="ar-bar-count">${count} · ${pct}%</span></div>`;
+}
+
+function assignmentReportQuestionHtml(s) {
+  const q = s.q;
+  const tags = [
+    q.level ? assignmentReportLevel(q.level) : '',
+    q.section ? `🎧 ${q.section}` : '',
+    q.isPoll ? t('Poll') : '',
+    q.teacherGraded ? t('Teacher-graded') : '',
+  ].filter(Boolean).map((x) => `<span class="sr-tag">${escapeHtml(x)}</span>`).join('');
+  const counts = [
+    t('{n} answered', { n: s.answered }),
+    s.right ? t('{n} right', { n: s.right }) : '',
+    s.partial ? t('{n} partly right', { n: s.partial }) : '',
+    s.wrong ? t('{n} wrong', { n: s.wrong }) : '',
+    s.blank ? t('{n} blank', { n: s.blank }) : '',
+    s.pending ? t('⏳ {n} to grade', { n: s.pending }) : '',
+  ].filter(Boolean).join(' · ');
+  const score = s.pct == null ? '' : `<span class="ar-q-score ${studentResultsBand(s.pct)}" title="${escapeHtml(t('Average mark on this question: partly right answers count in part, blanks as zero'))}">${s.pct}%</span>`;
+  const bar = assignmentReportBarHtml;
+  const fold = (rows, n) => (rows.length > n
+    ? `${rows.slice(0, n).join('')}<details class="ar-more"><summary>${escapeHtml(t('{n} more', { n: rows.length - n }))}</summary>${rows.slice(n).join('')}</details>`
+    : rows.join(''));
+  let body = '';
+  let correct = '';
+  if (!s.answered) {
+    body = `<p class="small muted">${escapeHtml(t('Nobody answered this question.'))}</p>`;
+  } else if (s.options) {
+    body = s.options.map((o) => bar({
+      label: escapeHtml(assignmentReportShort(o.text) || t('Option {n}', { n: o.i + 1 })),
+      count: o.names.length,
+      of: s.answered,
+      v: q.isPoll ? 'poll' : o.correct ? 'right' : o.names.length ? 'wrong' : 'none',
+      names: o.names,
+      mark: o.correct ? '✓' : '',
+    })).join('');
+    if (s.blank) body += bar({ label: escapeHtml(t('(no answer)')), count: s.blank, of: s.answered, v: 'blank' });
+    if (q.type === 'multi' && !q.isPoll) body += `<p class="small muted">${escapeHtml(t('{n} of {m} picked exactly the right options.', { n: s.right, m: s.answered }))}</p>`;
+  } else if (s.parts) {
+    body = s.parts.map((p, i) => {
+      const what = q.type === 'context_gap' ? t('Gap {n}', { n: i + 1 }) : t('Pair {n}', { n: i + 1 });
+      const chips = p.answers.map((g) => `<span class="ar-chip ar-v-${g.v}" title="${escapeHtml(assignmentReportNames(g.names))}">${escapeHtml(assignmentReportShort(g.text, 80) || t('(blank)'))} <b>×${g.names.length}</b></span>`);
+      const shown = chips.slice(0, ASSIGNMENT_REPORT_TOP * 2).join('');
+      const more = chips.length > ASSIGNMENT_REPORT_TOP * 2 ? `<span class="small muted">${escapeHtml(t('{n} more', { n: chips.length - ASSIGNMENT_REPORT_TOP * 2 }))}</span>` : '';
+      const pct = assignmentReportPct(p.right, p.n);
+      return `<div class="ar-part"><div class="ar-part-head"><span>${escapeHtml(what)}: <strong>${escapeHtml(p.label)}</strong></span><span class="ar-part-score ${p.n ? studentResultsBand(pct) : ''}" title="${escapeHtml(t('Right in this part'))}">${p.right}/${p.n}</span></div>${shown ? `<div class="ar-chips">${shown}${more}</div>` : ''}</div>`;
+    }).join('');
+  } else if (q.teacherGraded) {
+    const rows = s.entries.map(({ name, ans }) => {
+      const points = ans.v === 'pending' ? '⏳' : `${ans.p ?? 0}/${q.maxPoints}`;
+      return `<tr><td class="ar-v-${ans.v}">${ASSIGNMENT_REPORT_MARKS[ans.v] || ''}</td><th scope="row">${escapeHtml(name)}</th><td class="ar-wrap">${escapeHtml(ans.t)}</td><td>${escapeHtml(points)}</td><td class="ar-wrap">${escapeHtml(ans.c || '')}</td></tr>`;
+    }).join('');
+    body = `<details class="ar-more"${s.entries.length <= 6 ? ' open' : ''}><summary>${escapeHtml(t('Every answer ({n})', { n: s.entries.length }))}</summary><div class="sr-scroll"><table class="sr-table ar-student"><thead><tr><th></th><th>${escapeHtml(t('Student'))}</th><th>${escapeHtml(t('Answer'))}</th><th>${escapeHtml(t('Points'))}</th><th>${escapeHtml(t('Correction'))}</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
+  } else {
+    body = fold(s.groups.map((g) => bar({
+      label: escapeHtml(assignmentReportShort(g.text) || t('(no answer)')),
+      count: g.names.length,
+      of: s.answered,
+      v: g.v,
+      names: g.names,
+      mark: ASSIGNMENT_REPORT_MARKS[g.v] || '',
+    })), ASSIGNMENT_REPORT_TOP);
+    if (q.correct) correct = `<p class="small ar-correct"><strong>${escapeHtml(t('Accepted:'))}</strong> ${escapeHtml(q.correct)}</p>`;
+  }
+  return `<section class="ar-q" data-q-card="${q.qIndex}">
+    <div class="ar-q-head"><span class="ar-q-num">Q${q.qIndex + 1}</span><span class="small muted">${iconForType(q.type)} ${escapeHtml(q.type)}</span>${tags}${score}</div>
+    <p class="ar-q-prompt">${escapeHtml(q.prompt)}</p>
+    <p class="small muted">${escapeHtml(counts)}</p>
+    ${correct}${body}
+  </section>`;
+}
+
+async function openAssignmentReport(code) {
+  const safeCode = String(code || '').trim().toUpperCase();
+  if (!safeCode) return;
+  const state = { data: null, view: 'questions', mode: 'best', className: '', submittedOnly: false, order: 'quiz', sort: 'name', attemptId: '', focusQ: null };
+
+  const overlay = document.createElement('div');
+  overlay.className = 'dialog-overlay';
+  const dialog = document.createElement('div');
+  dialog.className = 'dialog-card student-results assignment-report';
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+
+  const head = document.createElement('div');
+  head.className = 'sr-head';
+  const titleWrap = document.createElement('div');
+  const titleEl = document.createElement('h3');
+  titleEl.id = 'assignmentReportTitle';
+  dialog.setAttribute('aria-labelledby', titleEl.id);
+  const subEl = document.createElement('div');
+  subEl.className = 'small muted';
+  titleWrap.append(titleEl, subEl);
+  const headBtns = document.createElement('div');
+  headBtns.className = 'row gap';
+  const backBtn = document.createElement('button');
+  backBtn.className = 'btn hidden';
+  backBtn.type = 'button';
+  const closeBtn = document.createElement('button');
+  closeBtn.className = 'btn';
+  closeBtn.type = 'button';
+  closeBtn.textContent = t('Close');
+  headBtns.append(backBtn, closeBtn);
+  head.append(titleWrap, headBtns);
+
+  const select = (label, options, value) => {
+    const el = document.createElement('select');
+    el.title = label;
+    el.setAttribute('aria-label', label);
+    options.forEach(([v, text]) => {
+      const opt = document.createElement('option');
+      opt.value = v;
+      opt.textContent = text;
+      el.appendChild(opt);
+    });
+    el.value = value;
+    return el;
+  };
+
+  const controls = document.createElement('div');
+  controls.className = 'sr-controls';
+  const tabs = document.createElement('div');
+  tabs.className = 'ar-tabs';
+  tabs.setAttribute('role', 'group');
+  tabs.setAttribute('aria-label', t('View'));
+  const tabBtn = (view, label, title) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn';
+    b.dataset.view = view;
+    b.textContent = label;
+    b.title = title;
+    tabs.appendChild(b);
+    return b;
+  };
+  tabBtn('questions', t('By question'), t('What everyone answered, question by question'));
+  tabBtn('grid', t('Grid'), t('Every student against every question'));
+  const modeSelect = select(t('Which attempts'), [
+    ['best', t('Best attempt per student')],
+    ['first', t('First attempt per student')],
+    ['latest', t('Latest attempt per student')],
+    ['all', t('Every attempt')],
+  ], state.mode);
+  const classSelect = select(t('Class'), [['', t('All classes')]], '');
+  const doneLabel = document.createElement('label');
+  doneLabel.className = 'small';
+  const doneCheck = document.createElement('input');
+  doneCheck.type = 'checkbox';
+  const doneText = document.createElement('span');
+  doneText.textContent = t('Handed in only');
+  doneLabel.append(doneCheck, doneText);
+  const orderSelect = select(t('Question order'), [
+    ['quiz', t('Questions: quiz order')],
+    ['hardest', t('Questions: hardest first')],
+  ], state.order);
+  const sortSelect = select(t('Sort students'), [
+    ['name', t('Sort: Name (A→Z)')],
+    ['score-desc', t('Sort: Score (high→low)')],
+    ['score-asc', t('Sort: Score (low→high)')],
+    ['started', t('Sort: Started (oldest first)')],
+  ], state.sort);
+  const refreshBtn = document.createElement('button');
+  refreshBtn.className = 'btn';
+  refreshBtn.type = 'button';
+  refreshBtn.textContent = t('Refresh');
+  refreshBtn.title = t('Ask the server again for the latest answers');
+  const exportBtn = document.createElement('button');
+  exportBtn.className = 'btn';
+  exportBtn.type = 'button';
+  exportBtn.textContent = t('Export CSV');
+  exportBtn.title = t('One line per answer, for the attempts shown: for a spreadsheet, or to give an AI');
+  exportBtn.disabled = true;
+  controls.append(tabs, modeSelect, classSelect, doneLabel, orderSelect, sortSelect, refreshBtn, exportBtn);
+
+  const statusEl = document.createElement('p');
+  statusEl.className = 'small muted';
+  statusEl.setAttribute('role', 'status');
+  const tilesEl = document.createElement('div');
+  tilesEl.className = 'sr-tiles';
+  const hintEl = document.createElement('p');
+  hintEl.className = 'small muted';
+  const bodyEl = document.createElement('div');
+  bodyEl.className = 'sr-body';
+
+  dialog.append(head, controls, statusEl, tilesEl, hintEl, bodyEl);
+  overlay.appendChild(dialog);
+
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  function close() {
+    overlay.remove();
+    document.removeEventListener('keydown', onKey);
+  }
+  closeBtn.addEventListener('click', close);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+  document.addEventListener('keydown', onKey);
+
+  const shownAttempts = () => assignmentReportPick(state.data?.attempts, state);
+  const ordered = (stats) => (state.order === 'hardest'
+    ? stats.slice().sort((a, b) => (a.pct ?? 101) - (b.pct ?? 101) || a.q.qIndex - b.q.qIndex)
+    : stats);
+
+  function renderTiles(shown, stats) {
+    const students = new Set(shown.map(assignmentReportStudentKey)).size;
+    const pcts = shown.map((a) => a.pct).filter((p) => p != null);
+    // Not one mostly still waiting for the teacher: its mark is a guess so far.
+    const hardest = stats.filter((s) => s.pct != null && s.marked >= s.pending).sort((a, b) => a.pct - b.pct)[0];
+    const pending = shown.reduce((sum, a) => sum + Number(a.pending || 0), 0);
+    const starts = shown.map((a) => Number(a.startedAt || 0)).filter(Boolean);
+    const span = starts.length
+      ? [studentResultsDate(Math.min(...starts)), studentResultsDate(Math.max(...starts))].filter((d, i, all) => all.indexOf(d) === i).join(' → ')
+      : '—';
+    const tiles = [
+      [t('Students'), students],
+      [t('Attempts shown'), shown.length],
+      [t('Average score'), studentResultsPct(pcts.length ? Math.round(pcts.reduce((x, y) => x + y, 0) / pcts.length) : null)],
+      [t('Questions'), stats.length],
+    ];
+    if (hardest) tiles.push([t('Hardest question'), `Q${hardest.q.qIndex + 1} · ${hardest.pct}%`, hardest.pct < 50 ? 'sr-tile-alert' : '']);
+    if (pending) tiles.push([t('To grade'), pending]);
+    tiles.push([t('Dates'), span]);
+    tilesEl.innerHTML = studentResultsTiles(tiles);
+  }
+
+  function renderQuestions(stats) {
+    hintEl.textContent = t('Point at a bar to see who gave that answer. Gaps and pairs list the wrong answers students gave, the most common first. The % is the average mark on that question.');
+    bodyEl.innerHTML = `<div class="ar-questions">${ordered(stats).map(assignmentReportQuestionHtml).join('')}</div>`;
+    if (state.focusQ != null) {
+      const card = bodyEl.querySelector(`[data-q-card="${state.focusQ}"]`);
+      if (card) {
+        card.classList.add('ar-focus');
+        card.scrollIntoView({ block: 'start' });
+      }
+    }
+  }
+
+  function renderGrid(shown, stats) {
+    hintEl.textContent = t('✓ right · ◐ partly right · ✗ wrong · – blank · ⏳ to grade · empty: not answered. Point at a mark for the answer. Click a name or a mark for that student’s answers, a question number for what everyone answered.');
+    const cols = ordered(stats);
+    const numbers = assignmentReportAttemptNumbers(state.data?.attempts);
+    const nameOf = (a) => String(a.studentName || '');
+    const byName = (a, b) => nameOf(a).localeCompare(nameOf(b)) || Number(a.startedAt || 0) - Number(b.startedAt || 0);
+    const sorters = {
+      name: byName,
+      'score-desc': (a, b) => (b.pct ?? -1) - (a.pct ?? -1) || byName(a, b),
+      'score-asc': (a, b) => (a.pct ?? 101) - (b.pct ?? 101) || byName(a, b),
+      started: (a, b) => Number(a.startedAt || 0) - Number(b.startedAt || 0),
+    };
+    const rows = shown.slice().sort(sorters[state.sort] || byName);
+    const headCols = cols.map((s) => `<th class="ar-qh" data-report-q="${s.q.qIndex}" title="${escapeHtml(`Q${s.q.qIndex + 1} · ${assignmentReportShort(s.q.prompt, 200)}`)}">Q${s.q.qIndex + 1}</th>`).join('');
+    const bodyRows = rows.map((a) => {
+      const sub = [
+        !state.className ? assignmentReportClass(a) : '',
+        state.mode === 'all' || numbers.get(a.id) > 1 ? t('attempt {n}', { n: numbers.get(a.id) }) : '',
+        studentResultsDate(a.startedAt),
+      ].filter(Boolean).join(' · ');
+      const cells = cols.map((s) => {
+        const ans = a.answers?.[s.q.qIndex];
+        if (!ans) return `<td class="ar-cell ar-none" title="${escapeHtml(t('Not answered'))}"></td>`;
+        const points = ans.p != null ? ` · ${ans.p}/${s.q.maxPoints}` : '';
+        const tip = `${nameOf(a)} · Q${s.q.qIndex + 1}: ${assignmentReportShort(ans.t, 120)}${points}`;
+        return `<td class="ar-cell ar-v-${ans.v}" data-report-attempt="${escapeHtml(a.id)}" data-report-cell="${s.q.qIndex}" title="${escapeHtml(tip)}">${ASSIGNMENT_REPORT_MARKS[ans.v] || ''}</td>`;
+      }).join('');
+      return `<tr><th class="sr-sticky" scope="row"><button type="button" class="sr-link" data-report-attempt="${escapeHtml(a.id)}">${escapeHtml(nameOf(a))}</button><span class="sr-sub">${escapeHtml(sub)}</span></th><td class="${studentResultsBand(a.pct)}">${escapeHtml(studentResultsPct(a.pct))}</td>${cells}</tr>`;
+    }).join('');
+    const pcts = shown.map((a) => a.pct).filter((p) => p != null);
+    const average = pcts.length ? Math.round(pcts.reduce((x, y) => x + y, 0) / pcts.length) : null;
+    const footCols = cols.map((s) => `<td class="ar-qh ${studentResultsBand(s.pct)}" data-report-q="${s.q.qIndex}" title="${escapeHtml(t('Q{n}: average mark {pct}', { n: s.q.qIndex + 1, pct: studentResultsPct(s.pct) }))}">${s.pct == null ? '—' : `${s.pct}%`}</td>`).join('');
+    bodyEl.innerHTML = `<div class="sr-scroll"><table class="sr-table sr-grid ar-grid">
+      <thead><tr><th class="sr-sticky">${escapeHtml(t('Student'))}</th><th>${escapeHtml(t('Score'))}</th>${headCols}</tr></thead>
+      <tbody>${bodyRows}</tbody>
+      <tfoot><tr><th class="sr-sticky" scope="row">${escapeHtml(t('Average'))}</th><td class="${studentResultsBand(average)}">${escapeHtml(studentResultsPct(average))}</td>${footCols}</tr></tfoot>
+    </table></div>`;
+  }
+
+  function renderStudent(a) {
+    const numbers = assignmentReportAttemptNumbers(state.data?.attempts);
+    const all = (state.data?.attempts || []).filter((x) => assignmentReportStudentKey(x) === assignmentReportStudentKey(a));
+    titleEl.textContent = `📊 ${a.studentName}`;
+    subEl.textContent = [
+      a.studentEmail, assignmentReportClass(a),
+      all.length > 1 ? t('attempt {n} of {m}', { n: numbers.get(a.id), m: all.length }) : '',
+      state.data?.assignment?.title || safeCode,
+      t('started {when}', { when: studentResultsDateTime(a.startedAt) }),
+      a.submitted ? t('handed in {when}', { when: studentResultsDateTime(a.submittedAt) }) : t('In progress'),
+    ].filter(Boolean).join(' · ');
+    const answers = Object.values(a.answers || {});
+    const count = (v) => answers.filter((x) => x.v === v).length;
+    const tiles = [
+      [t('Score'), studentResultsPct(a.pct)],
+      [t('Points'), a.score],
+      [t('Answered'), a.total ? `${a.answered}/${a.total}` : a.answered],
+      [t('Right'), count('right')],
+    ];
+    if (count('partial')) tiles.push([t('Partly right'), count('partial')]);
+    tiles.push([t('Wrong'), count('wrong'), count('wrong') ? 'sr-tile-alert' : '']);
+    if (count('blank')) tiles.push([t('Blank'), count('blank')]);
+    if (count('pending')) tiles.push([t('To grade'), count('pending')]);
+    tilesEl.innerHTML = studentResultsTiles(tiles);
+    hintEl.textContent = t('Every question in quiz order: their answer next to the right one. Gaps and pairs show each part in its colour.');
+    const rows = (state.data?.questions || []).map((q) => {
+      const ans = a.answers?.[q.qIndex];
+      if (!ans && a.adaptive) return '';
+      const v = ans ? ans.v : 'none';
+      const given = !ans
+        ? `<span class="muted">${escapeHtml(t('Not answered'))}</span>`
+        : ans.parts
+          ? `<span class="ar-chips">${ans.parts.map((p) => `<span class="ar-chip ar-v-${p.v}">${escapeHtml(p.t || '—')}</span>`).join('')}</span>`
+          : escapeHtml(ans.t || '');
+      const points = !ans || ans.v === 'poll' ? '' : ans.v === 'pending' ? '⏳' : `${ans.p ?? 0}/${q.maxPoints}`;
+      const notes = [ans?.c ? `💬 ${ans.c}` : '', ans?.ai ? aiNoteForTeacher(ans.ai) : ''].filter(Boolean)
+        .map((n) => `<div>${escapeHtml(n)}</div>`).join('');
+      const focus = state.focusQ === q.qIndex ? ' class="sr-focus-row"' : '';
+      return `<tr data-row-q="${q.qIndex}"${focus}><td class="ar-v-${v}"><strong>Q${q.qIndex + 1}</strong> ${ASSIGNMENT_REPORT_MARKS[v] || ''}</td><td class="ar-wrap">${iconForType(q.type)} ${escapeHtml(assignmentReportShort(q.prompt, 220))}</td><td class="ar-wrap">${given}</td><td class="ar-wrap">${escapeHtml(q.correct || '')}</td><td>${escapeHtml(points)}</td><td class="ar-wrap">${notes}</td></tr>`;
+    }).join('');
+    bodyEl.innerHTML = `<div class="sr-scroll"><table class="sr-table ar-student">
+      <thead><tr><th>${escapeHtml(t('Question'))}</th><th>${escapeHtml(t('Prompt'))}</th><th>${escapeHtml(t('Their answer'))}</th><th>${escapeHtml(t('Right answer'))}</th><th>${escapeHtml(t('Points'))}</th><th>${escapeHtml(t('Feedback'))}</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>`;
+    if (state.focusQ != null) bodyEl.querySelector('.sr-focus-row')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function render() {
+    const data = state.data;
+    if (!data) return;
+    const student = state.attemptId ? (data.attempts || []).find((a) => a.id === state.attemptId) : null;
+    backBtn.textContent = state.view === 'grid' ? t('← Grid') : t('← By question');
+    backBtn.classList.toggle('hidden', !student);
+    controls.classList.toggle('hidden', !!student);
+    if (student) {
+      renderStudent(student);
+      return;
+    }
+    titleEl.textContent = t('📊 Report · {title}', { title: data.assignment?.title || safeCode });
+    subEl.textContent = [safeCode, data.assignment?.createdAt ? t('set {date}', { date: studentResultsDate(data.assignment.createdAt) }) : '', t('{n} attempt(s) in all', { n: (data.attempts || []).length })].filter(Boolean).join(' · ');
+    tabs.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === state.view)));
+    sortSelect.classList.toggle('hidden', state.view !== 'grid');
+    const shown = shownAttempts();
+    const stats = assignmentReportStats(data.questions, shown);
+    renderTiles(shown, stats);
+    if (!shown.length) {
+      hintEl.textContent = '';
+      bodyEl.innerHTML = `<p class="small muted">${escapeHtml((data.attempts || []).length ? t('No attempts match these choices.') : t('No attempts yet.'))}</p>`;
+      return;
+    }
+    if (state.view === 'grid') renderGrid(shown, stats);
+    else renderQuestions(stats);
+  }
+
+  async function load() {
+    refreshBtn.disabled = true;
+    setStatus(statusEl, t('Loading the report…'), 'ok');
+    try {
+      const data = await api('/api/assignments/report', {
+        method: 'POST',
+        body: { password: createSessionPassword, code: safeCode },
+      });
+      // Older attempts carry no class: the results list has already looked
+      // theirs up in the roster.
+      const known = assignmentResultsCache?.code === safeCode ? (assignmentResultsCache.data?.attempts || []) : [];
+      const classOf = new Map(known.map((a) => [a.id, String(a._class || '')]));
+      (data.attempts || []).forEach((a) => { if (!a.className && classOf.get(a.id)) a._class = classOf.get(a.id); });
+      const classes = [...new Set((data.attempts || []).map(assignmentReportClass).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+      classSelect.length = 1;
+      classes.forEach((c) => {
+        const opt = document.createElement('option');
+        opt.value = c;
+        opt.textContent = c;
+        classSelect.appendChild(opt);
+      });
+      if (!classes.includes(state.className)) state.className = '';
+      classSelect.value = state.className;
+      classSelect.classList.toggle('hidden', classes.length < 2);
+      state.data = data;
+      statusEl.textContent = '';
+      exportBtn.disabled = false;
+      render();
+    } catch (err) {
+      setStatus(statusEl, t('Could not load the report: {msg}', { msg: err.message }), 'bad');
+    } finally {
+      refreshBtn.disabled = false;
+    }
+  }
+
+  tabs.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-view]');
+    if (!b) return;
+    state.view = b.dataset.view;
+    state.focusQ = null;
+    render();
+  });
+  bodyEl.addEventListener('click', (e) => {
+    if (state.attemptId) return;
+    const who = e.target.closest('[data-report-attempt]');
+    if (who && bodyEl.contains(who)) {
+      state.attemptId = who.dataset.reportAttempt;
+      state.focusQ = who.dataset.reportCell != null ? Number(who.dataset.reportCell) : null;
+      render();
+      dialog.scrollTop = 0;
+      return;
+    }
+    const col = e.target.closest('[data-report-q]');
+    if (col && bodyEl.contains(col)) {
+      state.view = 'questions';
+      state.focusQ = Number(col.dataset.reportQ);
+      render();
+    }
+  });
+  backBtn.addEventListener('click', () => {
+    state.attemptId = '';
+    state.focusQ = null;
+    render();
+  });
+  modeSelect.addEventListener('change', () => { state.mode = modeSelect.value; render(); });
+  classSelect.addEventListener('change', () => { state.className = classSelect.value; render(); });
+  doneCheck.addEventListener('change', () => { state.submittedOnly = doneCheck.checked; render(); });
+  orderSelect.addEventListener('change', () => { state.order = orderSelect.value; state.focusQ = null; render(); });
+  sortSelect.addEventListener('change', () => { state.sort = sortSelect.value; render(); });
+  refreshBtn.addEventListener('click', () => load());
+  exportBtn.addEventListener('click', () => {
+    if (!state.data) return;
+    const shown = shownAttempts();
+    const csv = assignmentReportCsv(state.data, shown);
+    const title = String(state.data.assignment?.title || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
+    downloadTextFile(csv, `pinplay-report-${safeCode.toLowerCase()}${title ? `-${title}` : ''}.csv`, 'text/csv;charset=utf-8');
+    const lines = shown.reduce((sum, a) => sum + state.data.questions.filter((q) => a.answers?.[q.qIndex] || !a.adaptive).length, 0);
+    setStatus(statusEl, t('Exported {n} lines, one per answer, from the {m} attempt(s) shown.', { n: lines, m: shown.length }), 'ok');
   });
 
   document.body.appendChild(overlay);

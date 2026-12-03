@@ -1423,6 +1423,23 @@ export default {
       }));
     }
 
+    // The results report: every answer of every attempt, marked (📊 Report).
+    if (url.pathname === '/api/assignments/report' && request.method === 'POST') {
+      const body = await safeJson(request);
+      const password = String(body?.password || '');
+      const code = sanitizeAssignmentCode(body?.code);
+      if (!password) return json({ error: 'Password required.' }, 400);
+      if (!code) return json({ error: 'Assignment code required.' }, 400);
+
+      const ok = await verifyCreatePassword(env, password, request);
+      if (!ok) return json({ error: 'Wrong password.' }, 401);
+
+      const stub = env.ROOMS.get(env.ROOMS.idFromName(ASSIGNMENTS_DO_NAME));
+      return withCors(await stub.fetch(`https://room/assignments/report?code=${encodeURIComponent(code)}`, {
+        method: 'GET',
+      }));
+    }
+
     if (url.pathname === '/api/assignments/question-grading' && request.method === 'POST') {
       const body = await safeJson(request);
       const password = String(body?.password || '');
@@ -4218,6 +4235,20 @@ export class QuizRoom {
           items,
           listeningSections: question.listeningSection ? gradingListeningSections(assignment.quiz, [question.listeningSection]) : [],
         });
+      }
+
+      // Reads the same rows as /assignments/results, and only when the teacher
+      // opens the report, so the results list itself stays as light as before.
+      if (url.pathname === '/assignments/report' && request.method === 'GET') {
+        const code = sanitizeAssignmentCode(url.searchParams.get('code'));
+        if (!code) return json({ error: 'Assignment code required.' }, 400);
+
+        const [assignment, attemptsByKey] = await Promise.all([
+          loadAssignmentBase(this.state.storage, code),
+          loadAttemptsForCode(this.state.storage, code),
+        ]);
+        if (!assignment) return json({ error: 'Assignment not found.' }, 404);
+        return json(buildAssignmentReport(assignment, Object.values(attemptsByKey)));
       }
 
       if (url.pathname === '/assignments/delete-attempt' && request.method === 'POST') {
@@ -11044,6 +11075,190 @@ function buildTeacherGradingItems(assignment, attempt) {
     })
     .filter(Boolean)
     .sort((a, b) => Number(a.qIndex || 0) - Number(b.qIndex || 0));
+}
+
+// ---------------------------------------------------------------- results report
+// What every student answered, question by question, marked as the score marks
+// it: the teacher's 📊 Report and its CSV (openAssignmentReport in app.js).
+// Words and marks only: no pictures or recordings. An answer's verdict is
+// right, partial, wrong, blank, pending (the teacher's still to grade) or poll.
+
+// Match-pairs pairs as marked (isMatchPairsCorrect): blank sides left out.
+function assignmentReportPairs(question) {
+  return (Array.isArray(question?.pairs) ? question.pairs : [])
+    .map((p) => ({ left: String(p?.left ?? '').trim(), right: String(p?.right ?? '').trim() }))
+    .filter((p) => normalizeTextAnswer(p.left) && normalizeTextAnswer(p.right));
+}
+
+// Context-gap gaps as marked (gradeContextGap): each one's accepted answers.
+function assignmentReportGaps(question) {
+  return contextGapList(question)
+    .map((label) => ({ label, accepted: contextGapExpectedOptions([label])[0] }))
+    .filter((g) => g.accepted);
+}
+
+function assignmentReportQuestions(quiz) {
+  const sections = new Map((Array.isArray(quiz?.listeningSections) ? quiz.listeningSections : [])
+    .map((s) => [s?.id, String(s?.title || '').trim()]));
+  return (Array.isArray(quiz?.questions) ? quiz.questions : []).map((q, qIndex) => {
+    if (!q || q.type === 'slide') return null;
+    const teacher = isAssignmentTeacherGradedQuestion(q);
+    const out = {
+      qIndex,
+      id: String(q.id || ''),
+      type: String(q.type || ''),
+      prompt: String(q.prompt || '').slice(0, 1000),
+      maxPoints: Math.max(0, Math.round(Number(q.points || 1000))),
+      correct: teacher || q.isPoll ? '' : hostCorrectSummary(q),
+    };
+    if (q.isPoll) out.isPoll = true;
+    if (teacher) out.teacherGraded = true;
+    if (['mcq', 'tf', 'multi'].includes(q.type)) {
+      out.options = (Array.isArray(q.answers) ? q.answers : [])
+        .map((a) => ({ text: String(a?.text || ''), ...(a?.correct && !q.isPoll ? { correct: true } : {}) }));
+    }
+    if (q.type === 'context_gap') out.parts = assignmentReportGaps(q).map((g) => g.label);
+    if (q.type === 'match_pairs') out.parts = assignmentReportPairs(q).map((p) => `${p.left} → ${p.right}`);
+    const level = normalizeClimbStep(q.step) || normalizeCefrLevel(q.cefr);
+    if (level) out.level = level;
+    if (q.listeningSection) out.section = sections.get(q.listeningSection) || String(q.listeningSection);
+    return out;
+  }).filter(Boolean);
+}
+
+function assignmentReportIsBlank(answer) {
+  if (answer == null) return true;
+  if (typeof answer === 'string') return !answer.trim();
+  if (Array.isArray(answer)) return !answer.some((x) => (x && typeof x === 'object') || String(x ?? '').trim());
+  if (typeof answer === 'object' && 'rewrite' in answer) return !String(answer.rewrite || '').trim();
+  return false;
+}
+
+// Gap by gap, or pair by pair: what the student put in each part, and whether
+// that part was right, the way the whole answer is marked.
+function assignmentReportParts(question, answer) {
+  const verdict = (got, right, near = false) => (!normalizeTextAnswer(got) ? 'blank' : right ? 'right' : near ? 'partial' : 'wrong');
+  if (question.type === 'context_gap') {
+    const raw = Array.isArray(answer) ? answer : [];
+    return assignmentReportGaps(question).map((gap, i) => {
+      const got = String(raw[i] ?? '').trim();
+      const g = normalizeTextAnswer(got);
+      return { t: got, v: verdict(got, gap.accepted.includes(g), gap.accepted.map(stripDiacritics).includes(stripDiacritics(g))) };
+    });
+  }
+  if (question.type === 'match_pairs') {
+    const pairs = assignmentReportPairs(question);
+    const list = Array.isArray(answer) ? answer : [];
+    // Older answers: the right-hand side chosen for each row, in order.
+    if (!list.some((x) => x && typeof x === 'object')) {
+      const guess = list.map((x) => String(x ?? '').trim()).filter((x) => normalizeTextAnswer(x));
+      return pairs.map((p, i) => {
+        const got = guess[i] || '';
+        return { t: got, v: verdict(got, normalizeTextAnswer(got) === normalizeTextAnswer(p.right)) };
+      });
+    }
+    const made = list.filter((x) => x && typeof x === 'object')
+      .map((x) => ({ left: normalizeTextAnswer(x.left), right: String(x.right ?? '').trim() }));
+    return pairs.map((p) => {
+      const left = normalizeTextAnswer(p.left);
+      const right = normalizeTextAnswer(p.right);
+      let k = made.findIndex((x) => x.left === left && normalizeTextAnswer(x.right) === right);
+      if (k < 0) k = made.findIndex((x) => x.left === left);
+      const got = k >= 0 ? made.splice(k, 1)[0].right : '';
+      return { t: got, v: verdict(got, normalizeTextAnswer(got) === right) };
+    });
+  }
+  return null;
+}
+
+// One answer: t, the answer in words; v, its verdict; p, its points; k, the
+// options picked (choice questions); parts; c, the teacher's correction.
+function assignmentReportAnswer(question, item) {
+  const answer = item?.answer;
+  const max = Math.max(0, Math.round(Number(question?.points || 1000)));
+  const out = { t: summarizeHistoryAnswer(question, answer) };
+  const picked = typeof answer === 'number' || (typeof answer === 'string' && answer.trim() !== '');
+  if (['mcq', 'tf'].includes(question.type) && picked && Number.isFinite(Number(answer))) out.k = [Number(answer)];
+  if (question.type === 'multi' && Array.isArray(answer)) out.k = answer.map(Number).filter(Number.isFinite);
+  const parts = assignmentReportParts(question, answer);
+  if (parts) out.parts = parts;
+  if (question.isPoll) {
+    out.v = 'poll';
+    return out;
+  }
+  const blank = assignmentReportIsBlank(answer);
+  const grade = assignmentAnswerGrade(question, item);
+  if (!grade?.graded) {
+    out.v = blank ? 'blank' : 'pending';
+  } else {
+    out.p = Number(grade.pointsAwarded || 0);
+    if (item?.teacherGrade?.graded) {
+      out.v = max > 0 && out.p >= max ? 'right' : out.p > 0 ? 'partial' : blank ? 'blank' : 'wrong';
+      if (item.teacherGrade.by === 'ai') out.by = 'ai';
+    } else if (blank) {
+      out.v = 'blank';
+    } else {
+      const verdict = evaluate(question, answer);
+      out.v = verdict?.correct ? 'right' : verdictScoreFraction(verdict) > 0 ? 'partial' : 'wrong';
+    }
+    const correction = String(grade.correction || '').trim();
+    if (correction) out.c = correction;
+  }
+  if (item?.ai) out.ai = item.ai;
+  return out;
+}
+
+// Keyed by the question's place in the quiz; an adaptive attempt's answers are
+// mapped back from the order they were served in (as buildTeacherGradingItems).
+function assignmentReportAnswers(assignment, attempt) {
+  if (attempt?.adaptive) {
+    const questions = assignment?.quiz?.questions || [];
+    const served = (attempt.adaptive.items || []).filter((it) => questions[it.qi]);
+    const v = adaptiveAttemptView(assignment, attempt, { includeCurrent: false });
+    const out = {};
+    Object.entries(assignmentReportAnswers(v.assignment, v.attempt)).forEach(([i, answer]) => {
+      const qi = served[Number(i)]?.qi;
+      if (qi != null) out[qi] = answer;
+    });
+    return out;
+  }
+  const questions = assignment?.quiz?.questions || [];
+  const out = {};
+  Object.entries(attempt?.answersByQ && typeof attempt.answersByQ === 'object' ? attempt.answersByQ : {}).forEach(([i, item]) => {
+    const question = questions[Number(i)];
+    if (question && question.type !== 'slide') out[Number(i)] = assignmentReportAnswer(question, item);
+  });
+  return out;
+}
+
+function buildAssignmentReport(assignment, attempts) {
+  return {
+    ok: true,
+    assignment: publicAssignment(assignment, { includeQuiz: false }),
+    questions: assignmentReportQuestions(assignment?.quiz),
+    attempts: (Array.isArray(attempts) ? attempts : []).filter(Boolean).map((attempt) => {
+      const m = evaluateAssignmentAttempt(assignment, attempt);
+      return {
+        id: sanitizeAssignmentAttemptId(attempt.id),
+        studentKey: sanitizeAssignmentStudentKey(attempt.studentKey),
+        studentName: sanitizeName(attempt.studentName || 'Student'),
+        studentEmail: sanitizeEmail(attempt.studentEmail),
+        className: sanitizeClassName(attempt.className),
+        startedAt: Number(attempt.startedAt || 0) || null,
+        submittedAt: Number(attempt.submittedAt || 0) || null,
+        submitted: !!attempt.submitted,
+        ...(attempt.setAside ? { setAside: true } : {}),
+        ...(attempt.via === 'play' ? { via: 'play' } : {}),
+        ...(attempt.adaptive ? { adaptive: true } : {}),
+        score: m.totalScore,
+        pct: m.accuracy,
+        answered: m.answeredCount,
+        total: m.totalQuestions,
+        pending: m.pendingTeacherGradeCount,
+        answers: assignmentReportAnswers(assignment, attempt),
+      };
+    }).sort((a, b) => Number(a.startedAt || 0) - Number(b.startedAt || 0)),
+  };
 }
 
 // Listening sections for whoever checks the answers: the words of the recording,

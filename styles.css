@@ -575,6 +575,68 @@ textarea {
 .sr-trend-point { cursor: pointer; }
 .sr-trend-point:hover .sr-trend-dot { r: 6; }
 
+/* 📊 Assignment report (openAssignmentReport): what every student answered. */
+.ar-tabs { display: inline-flex; }
+.ar-tabs .btn { border-radius: 0; }
+.ar-tabs .btn:first-child { border-radius: 10px 0 0 10px; }
+.ar-tabs .btn:last-child { border-radius: 0 10px 10px 0; margin-left: -1px; }
+.ar-tabs .btn[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: #fff; }
+.ar-questions { display: grid; gap: 10px; }
+.ar-q { display: grid; gap: 6px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--card); scroll-margin-top: 8px; }
+.ar-q.ar-focus { box-shadow: 0 0 0 2px var(--primary); }
+.ar-q p { margin: 0; }
+.ar-q-head { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; }
+.ar-q-head .sr-tag { margin-left: 0; }
+.ar-q-num { font-weight: 700; }
+.ar-q-score { margin-left: auto; font-weight: 700; padding: 1px 10px; border-radius: 999px; }
+.ar-q-score.sr-good { background: #e3f6e8; color: #0f5d26; }
+.ar-q-score.sr-mid { background: #fff4d6; color: #7a5300; }
+.ar-q-score.sr-low { background: #fde4e4; color: #9b1c1c; }
+.ar-q-prompt { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ar-bar-row { display: grid; grid-template-columns: minmax(0, 3fr) minmax(70px, 2fr) 5.5em; gap: 10px; align-items: center; padding: 3px 6px; border-radius: 6px; font-size: .88rem; }
+.ar-bar-row.ar-v-right { background: #effaf2; }
+.ar-bar-label { overflow-wrap: anywhere; }
+.ar-mark { display: inline-block; width: 1.3em; font-weight: 700; }
+.ar-v-right .ar-mark { color: #0f5d26; }
+.ar-v-wrong .ar-mark { color: #9b1c1c; }
+.ar-bar { height: 10px; border-radius: 999px; overflow: hidden; background: var(--bg); border: 1px solid var(--line); }
+.ar-bar > span { display: block; height: 100%; background: #b9bfd0; }
+.ar-v-right > .ar-bar > span { background: #22a447; }
+.ar-v-partial > .ar-bar > span { background: #e0a100; }
+.ar-v-wrong > .ar-bar > span { background: #e05252; }
+.ar-v-pending > .ar-bar > span { background: #5b8def; }
+.ar-v-poll > .ar-bar > span { background: var(--primary); }
+.ar-bar-count { text-align: right; white-space: nowrap; color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
+.ar-more > summary { cursor: pointer; color: var(--primary-2); font-size: .85rem; padding: 2px 6px; }
+.ar-part { display: grid; gap: 4px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.ar-part-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; overflow-wrap: anywhere; }
+.ar-part-score { flex: none; padding: 0 8px; border-radius: 999px; font-weight: 600; font-size: .8rem; }
+.ar-part-score.sr-good { background: #e3f6e8; color: #0f5d26; }
+.ar-part-score.sr-mid { background: #fff4d6; color: #7a5300; }
+.ar-part-score.sr-low { background: #fde4e4; color: #9b1c1c; }
+.ar-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.ar-chip { padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); font-size: .8rem; white-space: normal; overflow-wrap: anywhere; }
+.ar-chip.ar-v-right { background: #e3f6e8; border-color: #b6e2c2; color: #0f5d26; }
+.ar-chip.ar-v-partial { background: #fff4d6; border-color: #f0d88c; color: #7a5300; }
+.ar-chip.ar-v-wrong { background: #fde4e4; border-color: #f3b4b4; color: #9b1c1c; }
+.ar-chip.ar-v-blank { color: var(--muted); }
+.ar-correct { color: #0f5d26; }
+.sr-table .ar-v-right { background: #e3f6e8; color: #0f5d26; }
+.sr-table .ar-v-partial { background: #fff4d6; color: #7a5300; }
+.sr-table .ar-v-wrong { background: #fde4e4; color: #9b1c1c; }
+.sr-table .ar-v-blank { background: #eef0f4; color: #6b7280; }
+.sr-table .ar-v-pending { background: #e5edff; color: #1e40af; }
+.sr-table .ar-v-poll { background: #f1f0ff; color: var(--primary-2); }
+.ar-grid th.ar-qh,
+.ar-grid td.ar-qh { cursor: pointer; min-width: 36px; padding: 6px 4px; text-align: center; font-size: .75rem; }
+.ar-grid .ar-qh:hover,
+.ar-grid td.ar-cell:not(.ar-none):hover { box-shadow: inset 0 0 0 2px var(--primary); }
+.ar-grid td.ar-cell { min-width: 30px; padding: 4px 2px; cursor: pointer; font-weight: 700; }
+.ar-grid td.ar-none { cursor: default; }
+.ar-student td,
+.ar-student th { white-space: normal; vertical-align: top; }
+.sr-table .ar-wrap { white-space: normal; overflow-wrap: anywhere; min-width: 140px; }
+
 .level-tools {
   border: 1px solid var(--line);
   border-radius: 10px;
