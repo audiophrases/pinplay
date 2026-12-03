@@ -25,9 +25,15 @@ function setup() {
     assignmentQuestionChanged: true,
     isAssignmentQuestionPhase: true,
     state: { currentIndex: 1, question: { audioEnabled: false } },
-    live: { player: { assignment: {} } },
+    live: { player: { mode: 'assignment', assignment: { state: { attempt: { assignment: {} } } } } },
+    assignmentMusicMuted: false,
+    assignmentAmbient: { answering: [] },
+    currentAnsweringIdx: 0,
+    listeningSheet: { el: null },
+    _voiceRecordRecorder: null,
+    _assignmentAudioPlaying: false,
     pickNewAnsweringTrack() {},
-    playAssignmentSfx() {},
+    playAssignmentQuestionVideo: async () => true,
     window: { speechSynthesis: { cancel() {} } },
     setAssignmentAudioPlayingUi(value) { context.playing = value; },
     hideAssignmentAudioBarsEarly() {},
@@ -56,6 +62,8 @@ function setup() {
   const api = loadDeclarations(source, [
     'cancelPendingAssignmentQuestionAutoplay',
     'stopAssignmentQuestionAudioPlayback', 'playAssignmentQuestionAudio',
+    'runAssignmentQuestionMediaSequence', 'isExamModeAssignment',
+    'playAssignmentSfx', 'resumeAssignmentAnsweringAmbient',
   ], context);
   // Execute the actual render transition without constructing the unrelated UI.
   const start = source.indexOf('  if (assignmentQuestionChanged) {');
@@ -67,6 +75,28 @@ function setup() {
 const question = { audioEnabled: true, prompt: 'Question', ttsAudioKey: 'tts/prompt.mp3' };
 // Lets a clip start: question audio first waits for the silence that wakes the output.
 const flush = () => new Promise((r) => setImmediate(r));
+
+for (const examMode of [true, false]) {
+  test(`question music follows exam mode (${examMode}) on entry, after TTS and on resume`, async () => {
+    const { context, api, navigate, clips } = setup();
+    context.live.player.assignment.state.attempt.assignment.examMode = examMode;
+    let musicStarts = 0;
+    context.assignmentAmbient.answering.push({ async play() { musicStarts++; } });
+
+    navigate(); // Enter a question without a spoken prompt.
+    assert.equal(musicStarts, examMode ? 0 : 1);
+
+    const playback = api.runAssignmentQuestionMediaSequence(question);
+    await flush();
+    assert.equal(clips[0].playing, true, 'the TTS prompt plays');
+    clips[0].events.ended();
+    await playback;
+    assert.equal(musicStarts, examMode ? 0 : 2);
+
+    api.resumeAssignmentAnsweringAmbient();
+    assert.equal(musicStarts, examMode ? 0 : 3);
+  });
+}
 
 test('navigation to a silent question stops playback and queued autoplay immediately', async () => {
   const { context, api, clips, timers, navigate } = setup();

@@ -1421,6 +1421,9 @@ async function loadAssignmentState() {
     if (joinSubmitBtn) { joinSubmitBtn.disabled = false; joinSubmitBtn.classList.remove('hidden'); }
   }
   live.player.assignment.state = data;
+  if (isExamModeAssignment() && !data.attempt.submitted && !previous?.assignment?.examMode) {
+    stopAllAssignmentAmbient();
+  }
 
   const total = Number(data?.attempt?.assignment?.totalQuestions || data?.attempt?.assignment?.quiz?.questions?.length || 0);
   const isAutoAdvance = !!live.player.assignment.forceAutoAdvance;
@@ -1446,9 +1449,7 @@ async function loadAssignmentState() {
     }
   }
 
-  // Gate rendering on the exam-mode notice so question audio + ambient music
-  // don't start playing in the background while the student is still reading
-  // the "stay on this page" warning.
+  // Wait for the student to dismiss the exam notice before playing the prompt.
   await maybeShowExamModeNoticeBeforeRender();
 
   const mapped = mapAssignmentStateToPlayerState();
@@ -3658,6 +3659,7 @@ function renderPlayerState(state) {
   _i18nLastPlayerState = state;
   syncLobbyAvatarEditor(state);
   syncClimbTrail();
+  muteMusicBtn?.classList.toggle('hidden', isExamModeAssignment() && !state.assignmentSubmitted);
   if (maybeRenderListeningSheet(state)) return;
   // Clear liveRevealApplied when the question changes (different index)
   if (live.player.liveRevealApplied && state.currentIndex !== live.player.liveRevealForIndex) {
@@ -8124,11 +8126,15 @@ function initMuteMusicBtn() {
   muteMusicBtn.addEventListener('click', () => setAssignmentMusicMuted(!assignmentMusicMuted));
 }
 
+function isExamModeAssignment() {
+  return live.player.mode === 'assignment' && !!live.player.assignment?.state?.attempt?.assignment?.examMode;
+}
+
 function playAssignmentSfx(name) {
   // User has muted ambient/game music. Question audio is handled in
   // `playAssignmentQuestionAudio` and stays audible.
   if (assignmentMusicMuted) return;
-  if (name === 'answering' && listeningSheet.el) return;
+  if (name === 'answering' && (isExamModeAssignment() || listeningSheet.el)) return;
   try {
     // Stop any currently playing ambient first
     stopAllAssignmentAmbient();
@@ -8283,7 +8289,7 @@ function silenceAssignmentAudioForMic() {
 // playing.
 function resumeAssignmentAnsweringAmbient() {
   if (live.player.mode !== 'assignment') return;
-  if (assignmentMusicMuted) return;
+  if (assignmentMusicMuted || isExamModeAssignment()) return;
   // Held during an instant-feedback reveal: when a save interrupts a replay,
   // the replay's resume callback fires immediately — before the fresh state
   // (with the question now marked answered) has loaded — and must not restart
