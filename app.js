@@ -5476,11 +5476,6 @@ const TEACHER_GRADED_TYPES = ['open', 'speaking', 'voice_record', 'image_open'];
 
 const PROMPT_VOICE = '"ttsLanguage": "EN", "CA" or "FR" — for any other language, "OTHER" plus "language": a voice id such as "es-ES-ElviraNeural"';
 
-// Bilingual question audio (BILINGUAL_TTS_PLAN.md): how the AI writes it. The
-// instruction is said in the students' own language, the content being learned
-// in the language of the quiz; tags in the text switch the voice.
-const PROMPT_BILINGUAL_AUDIO = 'every question has "audioEnabled": true and "audioText": what is said, in two languages, with a tag in square brackets where the language changes — the instruction and any explanation in the students\' own language, the words being learned in the language of the quiz. Example: "audioText": "[ca] Escolta la frase i tria el temps verbal correcte. [en] She has lived in Girona since 2010." A tag is a two-letter language code ([ca], [en], [fr], [es]) or an Edge voice id ([es-ES-ElviraNeural]). Each voice can only pronounce its own language, so EVERY word of the quiz language gets its own tag, even one word quoted inside an explanation (a pronoun, a verb form, an ending): left untagged, the other voice reads it as a word or an abbreviation of its own language. Wrong: "[ca] Amb I fem servir am." Right: "[ca] Amb [en] I [ca] fem servir [en] am." Go back to the students\' language with its tag after each one. Where you can, word the explanation so that the quiz-language words come together at the end, which changes the voice fewer times: "[ca] Fixa\'t en el subjecte i el verb: [en] I am. You are." Before you answer, reread every "audioText" and tag any quiz-language word still inside a segment of the students\' language. The audio plays while the student is answering, so it never says the answer: write a gap as ___, where the voice pauses ("[en] I ___ happy."), read a sentence to correct as it is printed, and keep the model sentence that gives the answer away out of the audio. Each spoken item carries the voice of the quiz language: ' + PROMPT_VOICE + '.';
-
 // The fields each question type needs, as the AI should write them.
 // How much teaching text a slide shows at a comfortable size on a phone held
 // upright, the narrowest screen it meets (about 22 letters a line). A slide that
@@ -5596,14 +5591,19 @@ function promptAudioRules(req) {
   // The teacher's audio instructions choose the items ("only the slides"), so
   // the rule then names those items instead of every one.
   const typed = String(req.audioInstructions || req.bilingualNote || '').trim();
-  const rule = req.audio === 'bilingual'
-    ? (typed
-      ? `Audio, bilingual, on the items the teacher's audio instructions name (every question and teaching slide if they name none): each of them has ${PROMPT_BILINGUAL_AUDIO.replace(/^every question has /, '')}`
-      : `Audio, bilingual: ${PROMPT_BILINGUAL_AUDIO} Apply this to teaching slides too.`) + ' Use the students\' first language specified by the teacher.'
-    : `Audio in the quiz language: ${typed ? 'each item the teacher\'s audio instructions name (every audio-capable item if they name none)' : 'every audio-capable item'} has "audioEnabled": true and "audioText": the script in the quiz language. Never read a practice answer. Write gaps as ___ so the voice pauses. Set each spoken item's voice using ${PROMPT_VOICE}.`;
-  const heard = ' Set "audioSetting": "tts" on spoken items. Omit quiz-level audio fields.';
+  const bilingual = req.audio === 'bilingual';
+  const scope = typed ? "each item the teacher's audio instructions name (every audio-capable item if they name none)" : 'every audio-capable question and teaching slide';
+  const tags = Object.keys(TTS_TAG_VOICES).map(lang => `[${lang}]`).join(', ');
+  const rule = [
+    `${bilingual ? 'Audio, bilingual' : 'Audio in the quiz language'}: ${scope} has "audioEnabled": true, "audioSetting": "tts" and "audioText".`,
+    bilingual && "Give instructions and explanations in the students' first language and read the material being learned in the quiz language.",
+    'Give loanwords, proper names and quoted words their original pronunciation, even outside the requested languages. In "audioText", tag each language change, including the switch back, as in "[en] Start [it] piano [en] and finish [it] forte."',
+    `Use ${tags} or a full Edge voice ID in brackets.`,
+    'Never read a practice answer. Write gaps as ___ so the voice pauses. Read errors as written.',
+    `For the item's quiz-language voice, use ${PROMPT_VOICE}. Omit quiz-level audio fields.`,
+  ].filter(Boolean).join(' ');
   // The rule about the teacher's audio instructions goes only with a prompt that quotes some.
-  return typed ? [rule + heard, 'Use the teacher\'s instructions to choose the script and which items to read. Do not read the instructions aloud. Use "audioSetting": "none" and "audioEnabled": false on skipped items. Omit their "audioText". The examples only show how audio is written: which items have it follows the teacher\'s instructions.'] : [rule + heard];
+  return typed ? [rule, 'Use the teacher\'s instructions to choose the script and which items to read. Do not read the instructions aloud. Use "audioSetting": "none" and "audioEnabled": false on skipped items. Omit their "audioText". The examples only show how audio is written: which items have it follows the teacher\'s instructions.'] : [rule];
 }
 
 // Picture, video, audio and reading-passage rules for this request.

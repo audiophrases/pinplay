@@ -21,7 +21,7 @@ before(() => {
   A = loadDeclarations(read('app.js'), [
     'QUESTION_TYPE_CATALOG', 'CANONICAL_QUESTION_TYPES', 'TEMPLATE_ALL_13_TYPES',
     'CEFR_LEVELS', 'BUILDUP_MAX_STEPS', 'SCAFFOLD_ORDER', 'buildAdaptiveLevelRules',
-    'pickPromptExamples', 'TEACHER_GRADED_TYPES', 'PROMPT_VOICE', 'PROMPT_BILINGUAL_AUDIO', 'SLIDE_TEXT_BUDGET', 'PROMPT_SLIDE_TEXT', 'PROMPT_TYPE_FIELDS', 'PROMPT_EXAMPLE_FIELDS', 'PROMPT_EXAMPLE_CEFR',
+    'pickPromptExamples', 'TEACHER_GRADED_TYPES', 'PROMPT_VOICE', 'TTS_TAG_VOICES', 'SLIDE_TEXT_BUDGET', 'PROMPT_SLIDE_TEXT', 'PROMPT_TYPE_FIELDS', 'PROMPT_EXAMPLE_FIELDS', 'PROMPT_EXAMPLE_CEFR',
     'shapePromptExample', 'promptAudioRules', 'promptMediaRules', 'PROMPT_BATCH_MAX', 'buildCreationPrompt', 'toSafeFilename', 'normalizeCefr', 'normalizeClimbStep', 'climbStepsOf',
     'BUILDUP_PROMPT_TYPES', 'BUILDUP_PROMPT_DEFAULT_STEPS', 'BUILDUP_PROMPT_DEFAULT_ITEMS', 'BUILDUP_PROMPT_MAX_ITEMS', 'BUILDUP_PROMPT_LESSON_SLIDES', 'buildupPromptStepItems', 'buildupPromptBatches', 'buildupPromptSize',
     'BUILDUP_PROMPT_TYPE_FIELDS', 'BUILDUP_PROMPT_EXAMPLE', 'buildupPromptExampleQuestions', 'buildupPromptNumber', 'buildBuildupPrompt', 'STEPS_PLAN_LEVELS', 'normalizeStepsPlan',
@@ -268,33 +268,42 @@ describe('a clip in more than one voice is cached under the way it is joined', (
   });
 });
 
-describe('the AI prompts ask for bilingual audio only when the teacher does', () => {
+describe('narration and pronunciation in AI creation prompts', () => {
   const base = { theme: 'Present perfect', language: 'English', level: 'A2', goal: '', timeLimit: 0, questionCount: 10, images: 'no', video: 'no', readingText: 'no', typesMode: 'all', selectedTypes: [], aiMode: 'chatbot' };
   const climb = { skill: 'third person -s', language: 'English', level: 'A1', firstLanguage: 'Catalan', errors: '', steps: 4, itemsPerStep: 4, selectedTypes: ['mcq'], notes: 'short sentences', aiMode: 'chatbot' };
 
   it('standard prompt: the rule, the example and the teacher\'s instructions', () => {
     const { text } = A.buildCreationPrompt({ ...base, audio: 'bilingual', audioInstructions: 'ask in Catalan, read the sentence in English' });
     // The teacher's instructions choose the items, so the rule names those, not every question.
-    assert.match(text, /Audio, bilingual, on the items the teacher's audio instructions name \(every question and teaching slide if they name none\): each of them has "audioEnabled": true and "audioText"/);
-    assert.doesNotMatch(text, /every question has "audioEnabled"/);
-    assert.ok(text.includes('[ca] Escolta la frase i tria el temps verbal correcte. [en] She has lived in Girona since 2010.'));
+    assert.match(text, /Audio, bilingual: each item the teacher's audio instructions name/);
+    assert.doesNotMatch(text, /every audio-capable question and teaching slide has/);
+    assert.match(text, /instructions and explanations in the students' first language/);
     assert.match(text, /- Audio instructions: "ask in Catalan, read the sentence in English"/);
     assert.match(text, /"ttsLanguage": "EN", "CA" or "FR"/);
   });
 
-  it('every word of the quiz language is tagged, even one inside an explanation', () => {
-    [A.buildCreationPrompt({ ...base, audio: 'bilingual' }).text, A.buildBuildupPrompt({ ...climb, audio: 'bilingual' }).text].forEach((text) => {
-      assert.match(text, /EVERY word of the quiz language gets its own tag, even one word quoted inside an explanation/);
-      assert.ok(text.includes('Wrong: "[ca] Amb I fem servir am." Right: "[ca] Amb [en] I [ca] fem servir [en] am."'));
-      assert.match(text, /reread every "audioText" and tag any quiz-language word/);
-      assert.ok(text.includes('it never says the answer: write a gap as ___, where the voice pauses ("[en] I ___ happy.")'));
-    });
-  });
-
-  it('the rule\'s own examples split as it says', () => {
-    const voices = (t) => split(t, 'en-US-AriaNeural').map((x) => [x.voice.slice(0, 2), x.text]);
-    assert.deepEqual(voices('[ca] Amb [en] I [ca] fem servir [en] am.'), [['ca', 'Amb'], ['en', 'I'], ['ca', 'fem servir'], ['en', 'am.']]);
-    assert.deepEqual(voices('[ca] Amb I fem servir am.'), [['ca', 'Amb I fem servir am.']]);
+  it('uses the same pronunciation example for either narration setting and respects teacher instructions', () => {
+    for (const audio of ['quiz', 'bilingual']) {
+      const options = { audio, audioInstructions: 'Read only the slides.' };
+      for (const { text } of [
+        A.buildCreationPrompt({ ...base, ...options }),
+        A.buildCreationPrompt({ ...base, adaptive: true, steps: 4, ...options }),
+        A.buildBuildupPrompt({ ...climb, ...options }),
+      ]) {
+        assert.match(text, /- Audio instructions: "Read only the slides\."/);
+        assert.match(text, /Use "audioSetting": "none" and "audioEnabled": false on skipped items/);
+        assert.equal(text.match(/original pronunciation/g)?.length, 1);
+        assert.match(text, /loanwords, proper names and quoted words.*outside the requested languages/);
+        assert.match(text, /Never read a practice answer\. Write gaps as ___/);
+        const example = text.match(/as in "(\[en\][^"]+)"/)[1];
+        assert.deepEqual(split(example, 'en-GB-SoniaNeural'), [
+          { text: 'Start', voice: 'en-GB-SoniaNeural' },
+          { text: 'piano', voice: 'it-IT-ElsaNeural' },
+          { text: 'and finish', voice: 'en-GB-SoniaNeural' },
+          { text: 'forte.', voice: 'it-IT-ElsaNeural' },
+        ]);
+      }
+    }
   });
 
   it('standard prompt: without instructions, no quoted line', () => {
@@ -303,25 +312,21 @@ describe('the AI prompts ask for bilingual audio only when the teacher does', ()
     assert.doesNotMatch(text, /- Audio instructions:/);
   });
 
-  it('prompts without it say nothing about tags; the adaptive one carries it', () => {
-    ['no', 'quiz'].forEach((audio) => {
-      const { text } = A.buildCreationPrompt({ ...base, audio });
-      assert.doesNotMatch(text, /bilingual/i);
-      assert.ok(!text.includes('[ca]'));
-    });
-    const { text } = A.buildCreationPrompt({ ...base, adaptive: true, steps: 4, audio: 'bilingual' });
-    assert.match(text, /Audio, bilingual:/);
+  it('omits pronunciation instructions when there is no generated audio', () => {
+    const { text } = A.buildCreationPrompt({ ...base, audio: 'no' });
+    assert.doesNotMatch(text, /original pronunciation|\[it\]|bilingual/i);
   });
 
   it('climb prompt: no audio unless asked, then the same rule', () => {
     const off = A.buildBuildupPrompt(climb).text;
     assert.match(off, /No generated audio: leave out "audioSetting"/);
-    assert.doesNotMatch(off, /bilingual/i);
+    assert.doesNotMatch(off, /original pronunciation|\[it\]|bilingual/i);
     ['audio', 'bilingualAudio'].forEach((key) => {
       const on = A.buildBuildupPrompt({ ...climb, [key]: key === 'audio' ? 'bilingual' : true }).text;
-      assert.match(on, /Audio, bilingual: every question has "audioEnabled": true/);
-      assert.match(on, /Set "audioSetting": "tts" on spoken items. Omit quiz-level audio fields\./);
-      assert.match(on, /Use the students' first language specified by the teacher\./);
+      assert.match(on, /Audio, bilingual: every audio-capable question and teaching slide has "audioEnabled": true/);
+      assert.match(on, /"audioSetting": "tts" and "audioText"/);
+      assert.match(on, /Omit quiz-level audio fields\./);
+      assert.match(on, /instructions and explanations in the students' first language and read the material being learned in the quiz language/);
       assert.match(on, /- The students' first language: "Catalan"/);
     });
   });

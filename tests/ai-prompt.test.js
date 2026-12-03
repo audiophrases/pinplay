@@ -15,7 +15,7 @@ before(() => {
   A = loadDeclarations(read('app.js'), [
     'QUESTION_TYPE_CATALOG', 'CANONICAL_QUESTION_TYPES', 'TEMPLATE_ALL_13_TYPES',
     'CEFR_LEVELS', 'BUILDUP_MAX_STEPS', 'SCAFFOLD_ORDER', 'buildAdaptiveLevelRules',
-    'pickPromptExamples', 'TEACHER_GRADED_TYPES', 'PROMPT_VOICE', 'PROMPT_BILINGUAL_AUDIO', 'promptAudioRules', 'SLIDE_TEXT_BUDGET', 'PROMPT_SLIDE_TEXT', 'slideHasMedia', 'slideTextFit', 'stripTeachingTextMarks', 'slideTextFitLabel', 'PROMPT_TYPE_FIELDS', 'PROMPT_EXAMPLE_FIELDS', 'PROMPT_EXAMPLE_CEFR',
+    'pickPromptExamples', 'TEACHER_GRADED_TYPES', 'PROMPT_VOICE', 'TTS_TAG_VOICES', 'promptAudioRules', 'SLIDE_TEXT_BUDGET', 'PROMPT_SLIDE_TEXT', 'slideHasMedia', 'slideTextFit', 'stripTeachingTextMarks', 'slideTextFitLabel', 'PROMPT_TYPE_FIELDS', 'PROMPT_EXAMPLE_FIELDS', 'PROMPT_EXAMPLE_CEFR',
     'shapePromptExample', 'promptMediaRules', 'PROMPT_BATCH_MAX', 'buildCreationPrompt', 'toSafeFilename',
     'LISTENING_SECTION_TYPES', 'LISTENING_MAX_SECTIONS', 'LISTENING_DEFAULT_PLAYS', 'splitListeningTranscript',
     'LISTENING_PROMPT_TYPE_FIELDS', 'LISTENING_PROMPT_EXAMPLE', 'LISTENING_PROMPT_MATCH_EXAMPLE', 'LISTENING_PROMPT_LEVEL_EXAMPLE', 'buildListeningPrompt',
@@ -219,7 +219,8 @@ describe('rules follow the request', () => {
   it('audio: said per item, with no quiz-level fields', () => {
     for (const audio of ['some', 'bilingual']) {
       const text = build({ audio, audioInstructions: 'only the slides' });
-      assert.match(section(text, 'Rules'), /Set "audioSetting": "tts" on spoken items. Omit quiz-level audio fields\./);
+      assert.match(section(text, 'Rules'), /"audioSetting": "tts" and "audioText"/);
+      assert.match(section(text, 'Rules'), /Omit quiz-level audio fields\./);
       assert.match(section(text, 'Rules'), /"audioSetting": "none" and "audioEnabled": false on skipped items/);
       assert.doesNotMatch(text, /readAllQuestionsAloud|Set the quiz and item voice|The quiz and every question carry the voice/);
     }
@@ -393,9 +394,8 @@ describe('size', () => {
     };
     assert.ok(sizes.default < 9000, JSON.stringify(sizes));
     assert.ok(sizes.allTypes < 10000, JSON.stringify(sizes));
-    // +100 (2026-11-23) for saying that audio is set per item: the request
-    // with every option was already 6 characters under 12000.
-    assert.ok(sizes.adaptiveAll < 12100, JSON.stringify(sizes));
+    // The full quiz-language prompt now includes the pronunciation example and supported tags.
+    assert.ok(sizes.adaptiveAll < 12450, JSON.stringify(sizes));
     assert.ok(sizes.twoTypes < 5000, JSON.stringify(sizes));
   });
 });
