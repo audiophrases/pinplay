@@ -189,6 +189,9 @@ const live = {
       // Gates the deferred-mode "Submit · N unanswered" button so it only appears
       // after they've made it through the assignment once.
       hasReachedEnd: false,
+      // The submitted attempt whose last listening part was left with Continue:
+      // it shows the finished screen, not that part again.
+      listeningDoneAttempt: '',
       dirtyAnswer: false,
       // Self-correct retake loop state. Pure client-side until completion.
       retake: {
@@ -1413,6 +1416,7 @@ async function loadAssignmentState() {
     live.player.assignment.forceAutoAdvance = false;
     live.player.assignment.bypassAllAnsweredScreen = !data.attempt.adaptive;
     live.player.assignment.hasReachedEnd = false;
+    live.player.assignment.listeningDoneAttempt = '';
     live.player.renderKey = null;
     _spellingBeeProgress.clear();
     _wordleProgress.clear();
@@ -2876,6 +2880,8 @@ function renderInstantFeedbackFromState() {
     const qIndex = Number(r.qIndex);
     li.addEventListener('click', () => {
       live.player.assignment.currentIndex = qIndex;
+      // A listening question opens its part's sheet again, even after the finished screen.
+      live.player.assignment.listeningDoneAttempt = '';
       const mapped = mapAssignmentStateToPlayerState();
       if (mapped) {
         if (isReview) {
@@ -3917,6 +3923,11 @@ function renderPlayerState(state) {
       showReviewButton: allowEditing,
       reviewLabel: 'Edit answers',
     });
+    scheduleJoinAdaptiveFit();
+    return;
+  }
+
+  if (maybeRenderListeningFinished(state)) {
     scheduleJoinAdaptiveFit();
     return;
   }
@@ -10184,6 +10195,45 @@ function assignmentLockedIndexes(attempt) {
   return out;
 }
 
+// A submitted attempt has nothing after its last listening part: Continue
+// there opened the same sheet again, for ever. It opens the finished screen
+// instead, and the refresh keeps it. Review keeps the sheet (no Continue).
+function assignmentListeningDone() {
+  const as = live.player.assignment;
+  return !!(as?.attemptId && as.listeningDoneAttempt === as.attemptId
+    && as.state?.attempt?.submitted && !as.reviewMode && !as.retake?.active);
+}
+
+// The finished screen of a submitted listening attempt, as Submit assignment
+// shows it: the message, the score and the results drawer (which the sheet
+// covers). True when it took over from renderPlayerState.
+function maybeRenderListeningFinished(state) {
+  if (!assignmentListeningDone()) return false;
+  cancelPendingAssignmentQuestionAutoplay();
+  stopAssignmentQuestionAudioPlayback();
+  stopJoinTimer();
+  const total = Number(state.totalQuestions || 0);
+  const done = new Set((state.answeredQIndexes || []).map(Number)).size;
+  if (joinTimerEl) joinTimerEl.textContent = t('Time: —');
+  if (joinProgressEl) joinProgressEl.textContent = t('Completed {done} / {total}', { done, total });
+  if (joinPromptEl) joinPromptEl.textContent = t('End of quiz 🎉');
+  if (joinAnswersEl) joinAnswersEl.innerHTML = '';
+  [assignmentPrevBtn, assignmentNextBtn, assignmentNextPendingBtn].forEach((btn) => btn?.classList.add('hidden'));
+  const isGame = !!live.player.game;
+  if (assignmentBannerEl) {
+    assignmentBannerEl.classList.remove('hidden');
+    assignmentBannerEl.textContent = isGame ? t('That was the last question.') : 'Assignment submitted. Waiting for teacher review.';
+  }
+  if (isGame) {
+    setJoinStatusHud(t('Well played! 🎉'), 'ok');
+    showAssignmentCompleteMessage(t('See your score and your answers.'), { title: t('Well played! 🎉'), submitted: true });
+  } else {
+    setJoinStatusHud('Assignment submitted ✅', 'ok');
+    showAssignmentCompleteMessage('Assignment submitted ✅', { title: 'Assignment submitted 🎉', submitted: true });
+  }
+  return true;
+}
+
 function closeListeningSheet() {
   listeningSheet.confirmDialog?.close();
   if (!listeningSheet.el) return;
@@ -10210,7 +10260,7 @@ function maybeRenderListeningSheet(state) {
   const as = live.player.assignment;
   const attempt = as?.state?.attempt;
   // Adaptive attempts serve a section whole, as a level block (LISTENING_MODE_PLAN.md section 10).
-  const info = (live.player.mode === 'assignment' && state?.phase === 'question' && !as?.retake?.active)
+  const info = (live.player.mode === 'assignment' && state?.phase === 'question' && !as?.retake?.active && !assignmentListeningDone())
     ? assignmentListeningInfo(attempt, Number(state.currentIndex || 0)) : null;
   if (!info) {
     closeListeningSheet();
@@ -10361,6 +10411,9 @@ function renderListeningSheet(info) {
   main.type = 'button';
   main.className = 'ls-btn ls-btn-main';
   if (isLive && locked) {
+    main.classList.add('hidden');
+  } else if (!isLive && live.player.assignment.reviewMode && last >= questions.length - 1) {
+    // Review's last part has nothing after it, like its disabled Next.
     main.classList.add('hidden');
   } else if (locked) {
     main.textContent = t('Continue →');
@@ -10809,6 +10862,9 @@ function leaveListeningSheet(target, fromIndex = null) {
   if (fromIndex != null) {
     // Moving on from the section: the normal "next" logic decides (end of quiz,
     // the unanswered reminder…), as if leaving its last question.
+    const attempt = as.state?.attempt;
+    const total = Number(attempt?.assignment?.totalQuestions || attempt?.assignment?.quiz?.questions?.length || 0);
+    if (attempt?.submitted && !as.reviewMode && fromIndex >= total - 1) as.listeningDoneAttempt = as.attemptId;
     as.currentIndex = fromIndex;
     closeListeningSheet();
     moveAssignmentIndex(1);

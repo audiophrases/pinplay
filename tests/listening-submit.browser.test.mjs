@@ -7,7 +7,7 @@ const { chromium } = await import('playwright').catch(() => ({}));
 const source = fs.readFileSync('play.js', 'utf8');
 const names = [
   'init', 'submitLiveAnswer', 'listeningSheet', 'liveListeningLocked', 'liveListeningStage',
-  'maybeRenderLiveListeningSheet', 'assignmentListeningInfo', 'listeningSectionLocked',
+  'maybeRenderLiveListeningSheet', 'assignmentListeningInfo', 'listeningSectionLocked', 'assignmentListeningDone',
   'closeListeningSheet', 'maybeRenderListeningSheet', 'listeningSavedAnswer', 'renderListeningSheet',
   'listeningStatus', 'listeningAnswered', 'updateListeningProgress', 'renderListeningQuestion',
   'queueListeningSave', 'flushListeningSaves', 'sendListeningSave',
